@@ -132,11 +132,13 @@ final class LayoutController: ObservableObject {
         performTarget(.custom(zone), targetApp: targetApp)
     }
 
-    /// Snaps a window after a mouse drag ends near an edge of the monitor.
+    /// Snaps a window to one of the user's custom zones after a mouse drag ends.
     /// `window` and `beforeFrame` come from the mouse-down that started the drag.
-    /// Does nothing when the window was resized, did not move, or the pointer is not near an edge.
+    /// Does nothing when the window was resized, did not move, or is not over a zone.
     func snapAfterDrag(window: AXUIElement, pid: pid_t, pointer: CGPoint, beforeFrame: CGRect) {
         guard settings.snapToEdges else { return }
+        let zones = settings.customZones
+        guard !zones.isEmpty else { return }
         refreshPermission()
         guard permissionGranted else { return }
         let snapshot = screenSnapshots()
@@ -155,7 +157,7 @@ final class LayoutController: ObservableObject {
             // The window must have moved with the drag.
             guard abs(after.minX - beforeFrame.minX) > 2 || abs(after.minY - beforeFrame.minY) > 2 else { return }
             guard let screen = ScreenCoordinates.screenContaining(
-                CGRect(origin: pointer, size: .zero),
+                after,
                 screens: snapshot.screens,
                 primaryHeight: snapshot.primaryHeight
             ) ?? snapshot.screens.first else { return }
@@ -164,13 +166,18 @@ final class LayoutController: ObservableObject {
                 primaryHeight: snapshot.primaryHeight,
                 fullHeight: fullHeight
             )
-            guard let target = WindowSnap.target(usableArea: usable, pointer: pointer) else { return }
+            guard let target = WindowSnap.target(
+                usableArea: usable,
+                zones: zones,
+                pointer: pointer,
+                windowFrame: after
+            ) else { return }
             guard !FrameCheck.framesMatch(after, target.frame) else { return }
 
             let name = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "the window"
             let outcome = self.move([(window, target.frame)], appName: name)
             let text = outcome.kind == .success
-                ? "Snapped \(name) to the \(target.region.title)."
+                ? "Snapped \(name) to \(target.zoneName)."
                 : outcome.text
             DispatchQueue.main.async {
                 self.message = text

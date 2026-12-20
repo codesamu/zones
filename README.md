@@ -32,7 +32,7 @@ iconutil -c icns /tmp/AppIcon.iconset -o Resources/AppIcon.icns
 ## Tests
 
 ```bash
-swift run LayoutTests       # 288 pure layout, custom zone, preset, zone set, shortcut, and snap checks, no XCTest needed
+swift run LayoutTests       # 275 pure layout, custom zone, preset, zone set, shortcut, and snap checks, no XCTest needed
 ```
 
 ## First launch
@@ -59,18 +59,13 @@ Because the development build is ad-hoc signed, a rebuild may need the permissio
 
 All shortcuts can be changed in Settings.
 
-## Snap windows to screen edges (toggle)
+## Snap windows to zones (toggle)
 
-When snapping is on, drag a window with the mouse and let go near an edge of the monitor:
+When snapping is on, drag a window with the mouse and let go over one of your custom zones. The window fills that zone. The pointer must be inside the zone, or the middle of the dropped window must be inside it. If neither is inside a zone, the window stays where you drop it. With no custom zones, snapping does nothing.
 
-- Left or right edge: that half of the usable area.
-- Top edge: the full usable area (not a macOS full-screen space).
-- Bottom edge: the bottom half.
-- A corner: that quarter.
+Snapping uses the same zones you set in **Settings → Zones**. Each zone is a fraction of the usable area, so it works on any display. Resizing a window is ignored; only moves snap. Undo (⌃⌥Z) restores the window before the snap.
 
-The pointer must be within 12 points of the edge. A drop in the middle of the screen does nothing. Resizing a window is ignored; only moves snap. The snap uses the display under the pointer and the same usable area rule as the zones. Undo (⌃⌥Z) restores the window before the snap.
-
-Turn snapping on or off with **Snap windows to screen edges** in the menu bar panel or in **Settings → Layout**. It is on by default. Snapping needs Accessibility permission, like the shortcuts.
+Turn snapping on or off with **Snap windows to zones** in the menu bar panel or in **Settings → Layout**. It is on by default. Snapping needs Accessibility permission, like the shortcuts.
 
 ## Testing without the G9 (MacBook screen only)
 
@@ -128,6 +123,6 @@ Every zone is stored as a fraction of the usable area. When an action runs, the 
 
 - **Shortcuts**: record new shortcuts, warnings for clashes and common macOS shortcuts, reset to defaults.
 - **Zones**: visual zone editor (drag to move, resize, and draw), display preview shapes (Connected, MacBook, 16:9, 21:9, G9 32:9), presets for 16:9 and fill rest, saved zone sets, zone list, shortcut recorder, and clash warnings.
-- **Layout**: current display usable size in points and resolution in pixels; respect the menu bar and Dock (default), or use the full display height; toggle for snapping windows to screen edges (on by default).
+- **Layout**: current display usable size in points and resolution in pixels; respect the menu bar and Dock (default), or use the full display height; toggle for snapping windows to zones (on by default).
 - **General**: launch at login (off by default).
 - **About**: version, permission status, short help.

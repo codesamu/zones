@@ -560,79 +560,104 @@ do {
     check(FrameCheck.framesMatch(target, CGRect(x: 101, y: 51, width: 800, height: 600)), "framesMatch tolerance")
 }
 
-// MARK: Drag-to-edge snapping
+// MARK: Drag-to-zone snapping
 
-section("Drag-to-edge snapping")
+section("Drag-to-zone snapping")
 do {
     let g9 = CGRect(x: 0, y: 0, width: 5120, height: 1440)
+    func makeZone(_ name: String, _ x: Double, _ y: Double, _ w: Double, _ h: Double) -> CustomZone {
+        CustomZone(
+            name: name,
+            x: x,
+            y: y,
+            width: w,
+            height: h,
+            shortcut: Shortcut(keyCode: 0, modifiers: [.control, .option])
+        )
+    }
+    let zones = [
+        makeZone("Left", 0, 0, 0.25, 1),
+        makeZone("Center", 0.25, 0, 0.5, 1),
+        makeZone("Right", 0.75, 0, 0.25, 1),
+    ]
+    let elsewhere = CGRect(x: 2000, y: 500, width: 800, height: 600)
 
-    // Left edge, right edge: halves.
-    let left = WindowSnap.target(usableArea: g9, pointer: CGPoint(x: 5, y: 700))
-    checkEqual(left?.region, .leftHalf)
-    checkEqual(left?.frame, CGRect(x: 0, y: 0, width: 2560, height: 1440))
+    // The pointer inside a zone snaps the window to that zone.
+    let hitLeft = WindowSnap.target(usableArea: g9, zones: zones, pointer: CGPoint(x: 100, y: 400), windowFrame: elsewhere)
+    checkEqual(hitLeft?.zoneName, "Left")
+    checkEqual(hitLeft?.frame, CGRect(x: 0, y: 0, width: 1280, height: 1440))
 
-    let right = WindowSnap.target(usableArea: g9, pointer: CGPoint(x: 5110, y: 700))
-    checkEqual(right?.region, .rightHalf)
-    checkEqual(right?.frame, CGRect(x: 2560, y: 0, width: 2560, height: 1440))
+    let hitCenter = WindowSnap.target(usableArea: g9, zones: zones, pointer: CGPoint(x: 2500, y: 100), windowFrame: elsewhere)
+    checkEqual(hitCenter?.zoneName, "Center")
+    checkEqual(hitCenter?.frame, CGRect(x: 1280, y: 0, width: 2560, height: 1440))
 
-    // Top edge fills the usable area.
-    let top = WindowSnap.target(usableArea: g9, pointer: CGPoint(x: 2560, y: 3))
-    checkEqual(top?.region, .full)
-    checkEqual(top?.frame, g9)
+    let hitRight = WindowSnap.target(usableArea: g9, zones: zones, pointer: CGPoint(x: 5000, y: 1300), windowFrame: elsewhere)
+    checkEqual(hitRight?.zoneName, "Right")
+    checkEqual(hitRight?.frame, CGRect(x: 3840, y: 0, width: 1280, height: 1440))
 
-    // Bottom edge: bottom half.
-    let bottom = WindowSnap.target(usableArea: g9, pointer: CGPoint(x: 2560, y: 1438))
-    checkEqual(bottom?.region, .bottomHalf)
-    checkEqual(bottom?.frame, CGRect(x: 0, y: 720, width: 5120, height: 720))
+    // With the pointer outside every zone, the middle of the window decides.
+    let gapZones = [makeZone("Left", 0, 0, 0.25, 1), makeZone("Right", 0.75, 0, 0.25, 1)]
+    let windowOverLeft = CGRect(x: 100, y: 100, width: 1200, height: 800)
+    let byMiddle = WindowSnap.target(
+        usableArea: g9,
+        zones: gapZones,
+        pointer: CGPoint(x: 2500, y: 700),
+        windowFrame: windowOverLeft
+    )
+    checkEqual(byMiddle?.zoneName, "Left")
+    checkEqual(byMiddle?.frame, CGRect(x: 0, y: 0, width: 1280, height: 1440))
 
-    // Corners: quarters.
-    let topLeft = WindowSnap.target(usableArea: g9, pointer: CGPoint(x: 4, y: 4))
-    checkEqual(topLeft?.region, .topLeft)
-    checkEqual(topLeft?.frame, CGRect(x: 0, y: 0, width: 2560, height: 720))
-    let topRight = WindowSnap.target(usableArea: g9, pointer: CGPoint(x: 5116, y: 4))
-    checkEqual(topRight?.region, .topRight)
-    checkEqual(topRight?.frame, CGRect(x: 2560, y: 0, width: 2560, height: 720))
-    let bottomLeft = WindowSnap.target(usableArea: g9, pointer: CGPoint(x: 4, y: 1436))
-    checkEqual(bottomLeft?.region, .bottomLeft)
-    checkEqual(bottomLeft?.frame, CGRect(x: 0, y: 720, width: 2560, height: 720))
-    let bottomRight = WindowSnap.target(usableArea: g9, pointer: CGPoint(x: 5116, y: 1436))
-    checkEqual(bottomRight?.region, .bottomRight)
-    checkEqual(bottomRight?.frame, CGRect(x: 2560, y: 720, width: 2560, height: 720))
+    // Pointer and window middle both outside every zone: no snap.
+    let windowInGap = CGRect(x: 2000, y: 500, width: 800, height: 600)
+    check(
+        WindowSnap.target(usableArea: g9, zones: gapZones, pointer: CGPoint(x: 2500, y: 700), windowFrame: windowInGap) == nil,
+        "no snap outside the zones"
+    )
 
-    // Middle of the screen gives no target.
-    check(WindowSnap.target(usableArea: g9, pointer: CGPoint(x: 2560, y: 700)) == nil, "no snap in the middle")
+    // No custom zones: nothing to snap to.
+    check(
+        WindowSnap.target(usableArea: g9, zones: [], pointer: CGPoint(x: 100, y: 400), windowFrame: elsewhere) == nil,
+        "no zones gives no snap"
+    )
 
-    // Threshold edge: 12 points counts, 13 does not.
-    checkEqual(WindowSnap.target(usableArea: g9, pointer: CGPoint(x: 12, y: 700))?.region, .leftHalf)
-    check(WindowSnap.target(usableArea: g9, pointer: CGPoint(x: 13, y: 700)) == nil, "outside the threshold does not snap")
-    // A pointer just above the usable area (in the menu bar) still snaps to the top.
-    let menuBarArea = CGRect(x: 0, y: 40, width: 5120, height: 1400)
-    checkEqual(WindowSnap.target(usableArea: menuBarArea, pointer: CGPoint(x: 2560, y: 30))?.region, .full)
-    // A pointer far outside the display does not snap.
-    check(WindowSnap.target(usableArea: g9, pointer: CGPoint(x: -50, y: 700)) == nil, "far outside does not snap")
-
-    // MacBook usable area: bottom edge gives the bottom half.
+    // The same zone percentages work on the MacBook usable area.
     let mac = CGRect(x: 0, y: 0, width: 1440, height: 932)
-    let macBottom = WindowSnap.target(usableArea: mac, pointer: CGPoint(x: 700, y: 925))
-    checkEqual(macBottom?.region, .bottomHalf)
-    checkEqual(macBottom?.frame, CGRect(x: 0, y: 466, width: 1440, height: 466))
+    let macZone = makeZone("Right half", 0.5, 0, 0.5, 1)
+    let macHit = WindowSnap.target(usableArea: mac, zones: [macZone], pointer: CGPoint(x: 1000, y: 400), windowFrame: elsewhere)
+    checkEqual(macHit?.zoneName, "Right half")
+    checkEqual(macHit?.frame, CGRect(x: 720, y: 0, width: 720, height: 932))
 
-    // Negative-origin display (left of the primary display).
+    // A display left of the primary display (negative x).
     let leftDisplay = CGRect(x: -1920, y: 0, width: 1920, height: 1080)
-    let negCorner = WindowSnap.target(usableArea: leftDisplay, pointer: CGPoint(x: -1915, y: 8))
-    checkEqual(negCorner?.region, .topLeft)
-    checkEqual(negCorner?.frame, CGRect(x: -1920, y: 0, width: 960, height: 540))
+    let negZone = makeZone("Corner", 0, 0, 0.5, 0.5)
+    let negHit = WindowSnap.target(
+        usableArea: leftDisplay,
+        zones: [negZone],
+        pointer: CGPoint(x: -1900, y: 50),
+        windowFrame: elsewhere
+    )
+    checkEqual(negHit?.frame, CGRect(x: -1920, y: 0, width: 960, height: 540))
 
-    // Odd size: halves are rounded to whole points and touch with no gap.
-    let odd = CGRect(x: 0, y: 0, width: 1441, height: 901)
-    let oddLeft = WindowSnap.target(usableArea: odd, pointer: CGPoint(x: 2, y: 400))
-    let oddRight = WindowSnap.target(usableArea: odd, pointer: CGPoint(x: 1439, y: 400))
-    checkEqual(oddLeft?.frame, CGRect(x: 0, y: 0, width: 721, height: 901))
-    checkEqual(oddRight?.frame, CGRect(x: 721, y: 0, width: 720, height: 901))
-    checkEqual(oddLeft?.frame.maxX, oddRight?.frame.minX)
+    // Zones are clamped to the usable area before the hit test.
+    let odd = CGRect(x: 0, y: 0, width: 1001, height: 501)
+    let wideZone = makeZone("Wide", 0.9, 0, 0.5, 1)
+    let clamped = WindowSnap.target(
+        usableArea: odd,
+        zones: [wideZone],
+        pointer: CGPoint(x: 760, y: 200),
+        windowFrame: .zero
+    )
+    checkEqual(clamped?.frame, CGRect(x: 501, y: 0, width: 500, height: 501))
+    check(
+        WindowSnap.target(usableArea: odd, zones: [wideZone], pointer: CGPoint(x: 400, y: 200), windowFrame: .zero) == nil,
+        "clamped zone is not hit before its start"
+    )
 
     // Empty usable area is ignored.
-    check(WindowSnap.target(usableArea: .zero, pointer: .zero) == nil, "empty area gives no target")
+    check(
+        WindowSnap.target(usableArea: .zero, zones: zones, pointer: .zero, windowFrame: .zero) == nil,
+        "empty area gives no target"
+    )
 }
 
 print("")
