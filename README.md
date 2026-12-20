@@ -19,6 +19,16 @@ To copy it to Applications:
 cp -R "build/Window Manager.app" /Applications/
 ```
 
+## App icon
+
+The icon is `Resources/AppIcon.icns`. `scripts/build.sh` copies it into the app bundle.
+To change it, edit `scripts/make-icon.swift` and rebuild the icon:
+
+```bash
+swift scripts/make-icon.swift /tmp/AppIcon.iconset
+iconutil -c icns /tmp/AppIcon.iconset -o Resources/AppIcon.icns
+```
+
 ## Tests
 
 ```bash
