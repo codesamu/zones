@@ -32,7 +32,7 @@ iconutil -c icns /tmp/AppIcon.iconset -o Resources/AppIcon.icns
 ## Tests
 
 ```bash
-swift run LayoutTests       # 259 pure layout, custom zone, preset, zone set, and shortcut checks, no XCTest needed
+swift run LayoutTests       # 288 pure layout, custom zone, preset, zone set, shortcut, and snap checks, no XCTest needed
 ```
 
 ## First launch
@@ -58,6 +58,19 @@ Because the development build is ad-hoc signed, a rebuild may need the permissio
 | Undo last layout | ⌃⌥Z |
 
 All shortcuts can be changed in Settings.
+
+## Snap windows to screen edges (toggle)
+
+When snapping is on, drag a window with the mouse and let go near an edge of the monitor:
+
+- Left or right edge: that half of the usable area.
+- Top edge: the full usable area (not a macOS full-screen space).
+- Bottom edge: the bottom half.
+- A corner: that quarter.
+
+The pointer must be within 12 points of the edge. A drop in the middle of the screen does nothing. Resizing a window is ignored; only moves snap. The snap uses the display under the pointer and the same usable area rule as the zones. Undo (⌃⌥Z) restores the window before the snap.
+
+Turn snapping on or off with **Snap windows to screen edges** in the menu bar panel or in **Settings → Layout**. It is on by default. Snapping needs Accessibility permission, like the shortcuts.
 
 ## Testing without the G9 (MacBook screen only)
 
@@ -115,6 +128,6 @@ Every zone is stored as a fraction of the usable area. When an action runs, the 
 
 - **Shortcuts**: record new shortcuts, warnings for clashes and common macOS shortcuts, reset to defaults.
 - **Zones**: visual zone editor (drag to move, resize, and draw), display preview shapes (Connected, MacBook, 16:9, 21:9, G9 32:9), presets for 16:9 and fill rest, saved zone sets, zone list, shortcut recorder, and clash warnings.
-- **Layout**: current display usable size in points and resolution in pixels; respect the menu bar and Dock (default), or use the full display height.
+- **Layout**: current display usable size in points and resolution in pixels; respect the menu bar and Dock (default), or use the full display height; toggle for snapping windows to screen edges (on by default).
 - **General**: launch at login (off by default).
 - **About**: version, permission status, short help.

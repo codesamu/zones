@@ -132,6 +132,54 @@ final class LayoutController: ObservableObject {
         performTarget(.custom(zone), targetApp: targetApp)
     }
 
+    /// Snaps a window after a mouse drag ends near an edge of the monitor.
+    /// `window` and `beforeFrame` come from the mouse-down that started the drag.
+    /// Does nothing when the window was resized, did not move, or the pointer is not near an edge.
+    func snapAfterDrag(window: AXUIElement, pid: pid_t, pointer: CGPoint, beforeFrame: CGRect) {
+        guard settings.snapToEdges else { return }
+        refreshPermission()
+        guard permissionGranted else { return }
+        let snapshot = screenSnapshots()
+        let fullHeight = settings.useFullHeight
+
+        queue.async { [weak self] in
+            guard let self else { return }
+            guard self.ax.isWindowAlive(window, pid: pid),
+                  self.ax.isStandardWindow(window),
+                  !self.ax.isMinimized(window),
+                  !self.ax.isFullScreen(window),
+                  let after = self.ax.frame(of: window) else { return }
+            // A size change means a resize, not a move.
+            guard abs(after.width - beforeFrame.width) <= 1,
+                  abs(after.height - beforeFrame.height) <= 1 else { return }
+            // The window must have moved with the drag.
+            guard abs(after.minX - beforeFrame.minX) > 2 || abs(after.minY - beforeFrame.minY) > 2 else { return }
+            guard let screen = ScreenCoordinates.screenContaining(
+                CGRect(origin: pointer, size: .zero),
+                screens: snapshot.screens,
+                primaryHeight: snapshot.primaryHeight
+            ) ?? snapshot.screens.first else { return }
+            let usable = ScreenCoordinates.usableAreaAX(
+                of: screen,
+                primaryHeight: snapshot.primaryHeight,
+                fullHeight: fullHeight
+            )
+            guard let target = WindowSnap.target(usableArea: usable, pointer: pointer) else { return }
+            guard !FrameCheck.framesMatch(after, target.frame) else { return }
+
+            let name = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "the window"
+            let outcome = self.move([(window, target.frame)], appName: name)
+            let text = outcome.kind == .success
+                ? "Snapped \(name) to the \(target.region.title)."
+                : outcome.text
+            DispatchQueue.main.async {
+                self.message = text
+                self.messageKind = outcome.kind
+                self.undoCount = self.undoStack.count
+            }
+        }
+    }
+
     private func performTarget(_ target: Target, targetApp: NSRunningApplication?) {
         refreshPermission()
         guard permissionGranted else {

@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let loginItem = LoginItemManager()
     private let controller = LayoutController(settings: .shared)
     private let hotkeys = HotkeyManager()
+    private var snapMonitor: WindowSnapMonitor?
     private let popover = NSPopover()
     private var statusItem: NSStatusItem?
     private var settingsWindow: NSWindow?
@@ -21,6 +22,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         setupStatusItem()
         setupPopover()
         setupHotkeys()
+        let monitor = WindowSnapMonitor(settings: settings, controller: controller)
+        monitor.start()
+        snapMonitor = monitor
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(appDidBecomeActive),

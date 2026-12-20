@@ -1,6 +1,6 @@
 # Window Manager for macOS — Plan
 
-**Status:** Steps 1–6 are built, plus a visual custom-zone editor in Settings → Zones (drag to move, resize, draw; 16:9 and fill-rest presets) and points-vs-pixels display info. The app bundle builds. Step 7 and testing on hardware are next. See README.md.
+**Status:** Steps 1–6 are built, plus a visual custom-zone editor in Settings → Zones (drag to move, resize, draw; 16:9 and fill-rest presets), points-vs-pixels display info, and toggleable drag-to-edge window snapping (was in the "not in version 1" list). The app bundle builds. Step 7 and testing on hardware are next. See README.md.
 **Date:** 2026-12-20
 
 ### Confirmed choices (section 13)
@@ -143,7 +143,6 @@ To get exact values with the default setting, turn on auto-hide for the menu bar
 
 ### 4.2 Not in version 1
 
-- Drag-to-edge snapping.
 - Saved layouts that reopen apps.
 - Per-app rules.
 - Moving windows between Spaces or Mission Control desktops.

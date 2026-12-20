@@ -11,6 +11,7 @@ final class SettingsStore: ObservableObject {
         static let customZones = "customZones.v1"
         static let zoneSets = "zoneSets.v1"
         static let useFullHeight = "useFullHeight"
+        static let snapToEdges = "snapToEdges"
         static let didShowPermissionExplanation = "didShowPermissionExplanation"
     }
 
@@ -34,6 +35,12 @@ final class SettingsStore: ObservableObject {
     /// true: use the full display frame.
     @Published var useFullHeight: Bool {
         didSet { defaults.set(useFullHeight, forKey: Keys.useFullHeight) }
+    }
+
+    /// true: dragging a window to an edge of the monitor snaps it to a half, a quarter,
+    /// or the full usable area. Off by default only when the user turns it off.
+    @Published var snapToEdges: Bool {
+        didSet { defaults.set(snapToEdges, forKey: Keys.snapToEdges) }
     }
 
     init(defaults: UserDefaults = .standard) {
@@ -69,6 +76,11 @@ final class SettingsStore: ObservableObject {
             self.zoneSets = []
         }
         self.useFullHeight = defaults.bool(forKey: Keys.useFullHeight)
+        if defaults.object(forKey: Keys.snapToEdges) == nil {
+            self.snapToEdges = true
+        } else {
+            self.snapToEdges = defaults.bool(forKey: Keys.snapToEdges)
+        }
     }
 
     // MARK: Shortcuts

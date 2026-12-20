@@ -28,6 +28,9 @@ struct PopoverView: View {
             }
             actions
             customZonesSection
+            Toggle("Snap windows to screen edges", isOn: $settings.snapToEdges)
+                .controlSize(.small)
+                .help("On: drag a window to an edge of the monitor and let go. It snaps to a half, a quarter, or the full screen.")
             footer
         }
         .padding(14)
