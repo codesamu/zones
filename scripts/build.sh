@@ -1,10 +1,10 @@
 #!/bin/bash
-# Builds the Window Manager app and puts a signed bundle in build/WindowManager.app
+# Builds the Zones app and puts a signed bundle in build/Zones.app
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-APP_NAME="Window Manager"
+APP_NAME="Zones"
 EXECUTABLE="WindowManager"
 BUNDLE_ID="com.windowmanager.app"
 VERSION="0.1.0"

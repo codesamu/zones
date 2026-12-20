@@ -1,4 +1,4 @@
-# Window Manager for macOS — Plan
+# Zones (Window Manager) for macOS — Plan
 
 **Status:** Steps 1–6 are built, plus a visual custom-zone editor in Settings → Zones (drag to move, resize, draw; 16:9 and fill-rest presets), points-vs-pixels display info, and toggleable drag-to-zone window snapping (was in the "not in version 1" list). The app bundle builds. Step 7 and testing on hardware are next. See README.md.
 **Date:** 2026-12-20

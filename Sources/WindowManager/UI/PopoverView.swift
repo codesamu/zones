@@ -40,7 +40,7 @@ struct PopoverView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
-                Text("Window Manager")
+                Text("Zones")
                     .font(.headline)
                 Spacer()
                 if controller.isBusy {

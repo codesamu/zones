@@ -1,4 +1,4 @@
-# Window Manager
+# Zones
 
 Menu bar app for macOS that places windows in zones. The zones are computed from the usable area of the screen that holds the target window. No screen size is hard-coded.
 
@@ -7,8 +7,8 @@ The plan is in [window-manager-plan.md](window-manager-plan.md).
 ## Build and run
 
 ```bash
-./scripts/build.sh          # builds build/Window Manager.app (arm64, ad-hoc signed)
-open "build/Window Manager.app"
+./scripts/build.sh          # builds build/Zones.app (arm64, ad-hoc signed)
+open "build/Zones.app"
 ```
 
 The app has no Dock icon. It shows an icon in the menu bar.
@@ -16,7 +16,7 @@ The app has no Dock icon. It shows an icon in the menu bar.
 To copy it to Applications:
 
 ```bash
-cp -R "build/Window Manager.app" /Applications/
+cp -R "build/Zones.app" /Applications/
 ```
 
 ## App icon
@@ -38,7 +38,7 @@ swift run LayoutTests       # 275 pure layout, custom zone, preset, zone set, sh
 ## First launch
 
 1. The app asks for Accessibility permission. Click **Open System Settings**.
-2. Turn on **Window Manager** in **System Settings → Privacy & Security → Accessibility**.
+2. Turn on **Zones** in **System Settings → Privacy & Security → Accessibility**.
 3. The menu bar panel shows **Accessibility on** when the permission is active.
 
 Because the development build is ad-hoc signed, a rebuild may need the permission again. Remove the old entry and add the app again if windows do not move.

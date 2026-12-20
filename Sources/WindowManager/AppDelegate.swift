@@ -45,10 +45,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func setupStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
-            let image = NSImage(systemSymbolName: "rectangle.split.3x1", accessibilityDescription: "Window Manager")
+            let image = NSImage(systemSymbolName: "rectangle.split.3x1", accessibilityDescription: "Zones")
             image?.isTemplate = true
             button.image = image
-            button.toolTip = "Window Manager"
+            button.toolTip = "Zones"
             button.target = self
             button.action = #selector(togglePopover(_:))
         }
@@ -193,11 +193,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         DispatchQueue.main.async { [weak self] in
             let alert = NSAlert()
-            alert.messageText = "Window Manager needs Accessibility permission"
+            alert.messageText = "Zones needs Accessibility permission"
             alert.informativeText = """
             macOS only lets an app move other apps' windows with Accessibility permission.
 
-            Open System Settings → Privacy & Security → Accessibility, then turn on Window Manager. Shortcuts still work now, but windows will not move until the permission is on.
+            Open System Settings → Privacy & Security → Accessibility, then turn on Zones. Shortcuts still work now, but windows will not move until the permission is on.
             """
             alert.addButton(withTitle: "Open System Settings")
             alert.addButton(withTitle: "Later")
@@ -223,7 +223,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let view = SettingsView(settings: settings, controller: controller, loginItem: loginItem)
             let hosting = NSHostingController(rootView: view)
             let window = NSWindow(contentViewController: hosting)
-            window.title = "Window Manager Settings"
+            window.title = "Zones Settings"
             window.styleMask = [.titled, .closable, .miniaturizable]
             window.isReleasedWhenClosed = false
             window.setContentSize(NSSize(width: 760, height: 560))

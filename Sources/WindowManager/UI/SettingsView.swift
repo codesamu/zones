@@ -578,7 +578,7 @@ struct SettingsView: View {
 
     private var aboutTab: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Window Manager")
+            Text("Zones")
                 .font(.title2)
             Text("Version \(appVersion)")
                 .foregroundStyle(.secondary)
