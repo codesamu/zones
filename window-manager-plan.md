@@ -457,3 +457,17 @@ Recommended defaults are listed first. These can be changed tomorrow.
 5. **App name and bundle ID**
    - Working name in this plan: "Window Manager".
    - Pick a final app name and bundle ID before packaging.
+
+## 14. To-do (2026-12-20, notes only)
+
+Not started. Written down as asked:
+
+1. **Customise hotkeys** — every shortcut easy to edit, with clash checks (editing already exists in Settings → Zones; review and finish).
+2. **Custom ratios in the zone UI config** — type exact ratios or percentages (16:9, 21:9, 1/3) in the zone editor, not only drag and resize.
+3. **Multiple monitors with different zones for each** — a zone set per display (by display name or ID, plus a default), picked from the display that holds the target window or pointer.
+4. **SaaS-style promo video** — short, clean product video with captions.
+5. **Clean GitHub page** — tidy README, screenshots, icon, feature list, install steps.
+6. **Website** — one landing page: what it does, demo video, download, privacy note.
+7. **GitHub release file** — `.zip` or `.dmg` of `Zones.app` attached to a tagged release.
+8. **Easy install** — one download, drag to Applications; sign and notarise so Gatekeeper allows it; no repeated Accessibility grant.
+9. **Advertising** — plan for launch posts, directories, short clips.
