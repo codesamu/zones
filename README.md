@@ -1,0 +1,110 @@
+# Window Manager
+
+Menu bar app for macOS that places windows in zones. The zones are computed from the usable area of the screen that holds the target window. No screen size is hard-coded.
+
+The plan is in [window-manager-plan.md](window-manager-plan.md).
+
+## Build and run
+
+```bash
+./scripts/build.sh          # builds build/Window Manager.app (arm64, ad-hoc signed)
+open "build/Window Manager.app"
+```
+
+The app has no Dock icon. It shows an icon in the menu bar.
+
+To copy it to Applications:
+
+```bash
+cp -R "build/Window Manager.app" /Applications/
+```
+
+## Tests
+
+```bash
+swift run LayoutTests       # 259 pure layout, custom zone, preset, zone set, and shortcut checks, no XCTest needed
+```
+
+## First launch
+
+1. The app asks for Accessibility permission. Click **Open System Settings**.
+2. Turn on **Window Manager** in **System Settings → Privacy & Security → Accessibility**.
+3. The menu bar panel shows **Accessibility on** when the permission is active.
+
+Because the development build is ad-hoc signed, a rebuild may need the permission again. Remove the old entry and add the app again if windows do not move.
+
+## Default shortcuts (Control + Option)
+
+| Action | Shortcut |
+| --- | --- |
+| Center 16:9 | ⌃⌥C |
+| Left remainder | ⌃⌥← |
+| Right remainder | ⌃⌥→ |
+| Center left half | ⌃⌥[ |
+| Center right half | ⌃⌥] |
+| Split center | ⌃⌥S |
+| Split screen in half | ⌃⌥H |
+| Full screen (whole display) | ⌃⌥F |
+| Undo last layout | ⌃⌥Z |
+
+All shortcuts can be changed in Settings.
+
+## Testing without the G9 (MacBook screen only)
+
+The MacBook M5 built-in display is **2880 × 1864 pixels**. macOS positions windows in **points**, not pixels: at the default 2× scale the screen is **1440 × 932 points** (less the menu bar and Dock for the usable area). The app uses points, so positions are correct on the Retina screen. The popover and Settings → Layout show both the usable size in points and the display resolution in pixels.
+
+The app works on the MacBook screen with the same code:
+
+- Center 16:9 is full usable width (1440 points) at 810 points high and centered vertically.
+- Center left and Center right split that 16:9 zone in two equal halves.
+- Left and Right are disabled, because there is no room beside the center zone.
+- Split screen uses two equal halves of the usable width (720 points each) at full height.
+
+When the G9 is connected, the zones follow the G9's usable area automatically. To change the built-in zone formula for a display, edit `Sources/WindowManagerCore/Layout.swift` (`LayoutCalculator`). For your own zones, use Settings → Zones.
+
+## Custom zones
+
+Open **Settings → Zones**. The zone editor shows the usable area of the display as a picture.
+
+Use the **Preview** picker above the picture to change its shape: **Connected** (the real display), **MacBook** (about 16:10), **16:9** (normal monitor), **21:9** (ultrawide), or **G9 32:9** (Samsung Odyssey G9 OLED). This shows how the same zones look on another display. Zones stay the same percentages, and presets use the preview size while a preview is picked.
+
+- Click a zone to select it. Drag it to move it.
+- Drag an edge or corner handle to resize it.
+- Drag on empty space to draw a new zone.
+- Edges snap only to the edges of other zones. A blue guide line shows the snap while you drag. Drawing a new zone snaps too.
+- **Center H** and **Center V** center the selected zone left to right or top to bottom, one axis at a time.
+
+The **Presets** under the picture add ready-made zones:
+
+- **Center 16:9** adds one centered 16:9 zone.
+- **Center 16:9 + fill rest** adds the centered 16:9 zone and zones for the rest: Left and Right on a wide screen, Top and Bottom on a tall screen.
+
+Select any zone and click **Fill rest of screen** to add zones for the empty space around it (left, right, top, bottom).
+
+### Save zone sets
+
+Use **Zone sets** under the zone picture:
+
+- **Save current…** saves the current zones and their shortcuts with a name. Saving with the same name replaces that set.
+- **Load set** replaces the current zones with a saved set. Each saved set is listed with its zone count. The same menu has a **Delete** section.
+
+Zone sets are stored in UserDefaults and stay across launches. Zones are saved as percentages, so a set works on any display.
+
+Each zone has a name (shown on its button in the menu bar panel), a shortcut (click it, then press the new keys), and its X/Y/Width/Height shown in percent. Zones are stored as percentages, so the same zone works on the MacBook screen and on the G9. Each custom zone appears in the popover under **Custom zones** and gets a global shortcut. Clashes with other shortcuts show a warning. Custom zones are saved across launches.
+
+## MacBook + ultrawide, and closed MacBook
+
+Every zone is stored as a fraction of the usable area. When an action runs, the app finds the screen that holds the target window and computes the zone for that screen's usable area. Nothing is tied to the MacBook screen size.
+
+- **Both displays on:** each window goes to its own screen. A window on the MacBook uses the MacBook usable area; a window on the ultrawide uses the ultrawide usable area. Drag the window to the other display first, then press the shortcut.
+- **MacBook closed (clamshell):** macOS reports only the ultrawide as an active screen. All windows are on it, so every action and custom zone uses the ultrawide's usable area. Left and Right remainders exist there, because the ultrawide is wider than 16:9.
+- **Fractions, not millimetres:** a saved zone keeps its percentage of the usable area. For example, a zone 50% wide is 720 points wide on the MacBook and 2560 points wide on a 5120-point ultrawide. Its shape follows the display aspect ratio, so use the **Center 16:9** preset if you want a true 16:9 shape on each display.
+- **Full screen (⌃⌥F):** fills the whole display frame of the window's screen, under the menu bar and Dock. It does not use macOS full-screen spaces.
+
+## Settings
+
+- **Shortcuts**: record new shortcuts, warnings for clashes and common macOS shortcuts, reset to defaults.
+- **Zones**: visual zone editor (drag to move, resize, and draw), display preview shapes (Connected, MacBook, 16:9, 21:9, G9 32:9), presets for 16:9 and fill rest, saved zone sets, zone list, shortcut recorder, and clash warnings.
+- **Layout**: current display usable size in points and resolution in pixels; respect the menu bar and Dock (default), or use the full display height.
+- **General**: launch at login (off by default).
+- **About**: version, permission status, short help.

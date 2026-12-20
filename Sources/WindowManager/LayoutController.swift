@@ -1,0 +1,382 @@
+import AppKit
+import Combine
+import WindowManagerCore
+
+/// What the popover shows for the active display.
+struct DisplaySummary: Equatable {
+    let name: String
+    /// Usable area in points (menu bar and Dock excluded unless full height is on).
+    let usableWidth: Int
+    let usableHeight: Int
+    /// Display resolution in pixels. On the MacBook M5 screen this is 2880 × 1864.
+    let pixelWidth: Int
+    let pixelHeight: Int
+    let hasRemainders: Bool
+    let centerX: Int
+    let centerY: Int
+    let centerWidth: Int
+    let centerHeight: Int
+}
+
+/// Runs each action: choose target, choose screen, calculate frames, move windows, save undo.
+final class LayoutController: ObservableObject {
+    enum MessageKind {
+        case success
+        case info
+        case failure
+    }
+
+    @Published private(set) var permissionGranted = false
+    @Published private(set) var isBusy = false
+    @Published private(set) var message: String?
+    @Published private(set) var messageKind: MessageKind = .info
+    @Published private(set) var undoCount = 0
+    @Published private(set) var display: DisplaySummary?
+
+    private let ax = AccessibilityService.shared
+    private let settings: SettingsStore
+    private let queue = DispatchQueue(label: "windowmanager.layout", qos: .userInitiated)
+
+    private enum Target {
+        case action(WindowAction)
+        case custom(CustomZone)
+    }
+
+    private struct UndoItem {
+        let element: AXUIElement
+        let frame: CGRect
+        let pid: pid_t
+    }
+
+    private struct Outcome {
+        var text: String?
+        var kind: MessageKind = .success
+    }
+
+    private var undoStack: [[UndoItem]] = []
+    private let maxUndoSteps = 10
+
+    init(settings: SettingsStore) {
+        self.settings = settings
+    }
+
+    // MARK: Public state
+
+    func refreshPermission() {
+        let trusted = ax.isTrusted
+        if permissionGranted != trusted {
+            permissionGranted = trusted
+        }
+    }
+
+    func clearMessage() {
+        message = nil
+    }
+
+    func setExternalMessage(_ text: String?, kind: MessageKind) {
+        message = text
+        messageKind = kind
+    }
+
+    /// Reads the display that holds the target window and publishes its usable size.
+    func refreshDisplay(for targetApp: NSRunningApplication?) {
+        let snapshot = screenSnapshots()
+        let fullHeight = settings.useFullHeight
+        let pid = targetApp?.processIdentifier ?? 0
+
+        queue.async { [weak self] in
+            guard let self else { return }
+            var windowFrame: CGRect?
+            if pid > 0, let window = self.ax.focusedWindow(pid: pid) {
+                windowFrame = self.ax.frame(of: window)
+            }
+            let screen = windowFrame.flatMap {
+                ScreenCoordinates.screenContaining($0, screens: snapshot.screens, primaryHeight: snapshot.primaryHeight)
+            } ?? snapshot.screens.first
+            guard let screen else { return }
+            let usable = ScreenCoordinates.usableAreaAX(
+                of: screen,
+                primaryHeight: snapshot.primaryHeight,
+                fullHeight: fullHeight
+            )
+            let layout = LayoutCalculator.layout(forUsableArea: usable)
+            let center = layout.center169
+            let summary = DisplaySummary(
+                name: screen.name,
+                usableWidth: Int(usable.width.rounded()),
+                usableHeight: Int(usable.height.rounded()),
+                pixelWidth: screen.pixelWidth,
+                pixelHeight: screen.pixelHeight,
+                hasRemainders: layout.hasRemainders,
+                centerX: Int((center.minX - usable.minX).rounded()),
+                centerY: Int((center.minY - usable.minY).rounded()),
+                centerWidth: Int(center.width.rounded()),
+                centerHeight: Int(center.height.rounded())
+            )
+            DispatchQueue.main.async {
+                self.display = summary
+            }
+        }
+    }
+
+    // MARK: Actions
+
+    /// Runs one action. `targetApp` is the app whose window is the target.
+    /// For `.undo`, `targetApp` is not used.
+    func perform(_ action: WindowAction, targetApp: NSRunningApplication?) {
+        performTarget(.action(action), targetApp: targetApp)
+    }
+
+    /// Moves the focused window into a user-defined zone.
+    func performCustomZone(_ zone: CustomZone, targetApp: NSRunningApplication?) {
+        performTarget(.custom(zone), targetApp: targetApp)
+    }
+
+    private func performTarget(_ target: Target, targetApp: NSRunningApplication?) {
+        refreshPermission()
+        guard permissionGranted else {
+            message = "Accessibility permission is needed. Open System Settings → Privacy & Security → Accessibility."
+            messageKind = .failure
+            return
+        }
+
+        let snapshot = screenSnapshots()
+        let fullHeight = settings.useFullHeight
+        let ownPid = ProcessInfo.processInfo.processIdentifier
+        let appPid: pid_t = {
+            guard let targetApp, !targetApp.isTerminated else { return 0 }
+            return targetApp.processIdentifier
+        }()
+
+        isBusy = true
+        message = nil
+
+        queue.async { [weak self] in
+            guard let self else { return }
+            let outcome = self.run(
+                target: target,
+                appPid: appPid,
+                screens: snapshot.screens,
+                primaryHeight: snapshot.primaryHeight,
+                fullHeight: fullHeight,
+                ownPid: ownPid
+            )
+            DispatchQueue.main.async {
+                self.isBusy = false
+                self.message = outcome.text
+                self.messageKind = outcome.kind
+                self.undoCount = self.undoStack.count
+            }
+        }
+    }
+
+    // MARK: Main-thread screen snapshot
+
+    private func screenSnapshots() -> (screens: [ScreenSnapshot], primaryHeight: CGFloat) {
+        let screens = NSScreen.screens.map { screen -> ScreenSnapshot in
+            let displayID = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+            var pixelWidth = displayID.map { Int(CGDisplayPixelsWide($0)) } ?? 0
+            var pixelHeight = displayID.map { Int(CGDisplayPixelsHigh($0)) } ?? 0
+            if pixelWidth == 0 || pixelHeight == 0 {
+                pixelWidth = Int((screen.frame.width * screen.backingScaleFactor).rounded())
+                pixelHeight = Int((screen.frame.height * screen.backingScaleFactor).rounded())
+            }
+            return ScreenSnapshot(
+                name: screen.localizedName,
+                cocoaFrame: screen.frame,
+                cocoaVisibleFrame: screen.visibleFrame,
+                pixelWidth: pixelWidth,
+                pixelHeight: pixelHeight
+            )
+        }
+        let primaryHeight = ScreenCoordinates.primaryHeight(fromCocoaFrames: screens.map(\.cocoaFrame))
+        return (screens, primaryHeight)
+    }
+
+    // MARK: Background work
+
+    private func run(
+        target: Target,
+        appPid: pid_t,
+        screens: [ScreenSnapshot],
+        primaryHeight: CGFloat,
+        fullHeight: Bool,
+        ownPid: pid_t
+    ) -> Outcome {
+        if case .action(.undo) = target {
+            return undo()
+        }
+
+        guard appPid > 0 else {
+            return Outcome(text: "No focused window found.", kind: .failure)
+        }
+        guard let window = candidateWindow(pid: appPid) else {
+            return Outcome(text: "No focused window found.", kind: .failure)
+        }
+        if ax.isFullScreen(window) {
+            return Outcome(text: "Exit full screen first.", kind: .failure)
+        }
+        if ax.isMinimized(window) {
+            return Outcome(text: "The window is minimized. Restore it and try again.", kind: .failure)
+        }
+        guard ax.isStandardWindow(window) else {
+            return Outcome(text: "No focused window found.", kind: .failure)
+        }
+        guard let oldFrame = ax.frame(of: window) else {
+            return Outcome(text: "Could not read the window position.", kind: .failure)
+        }
+        guard let screen = ScreenCoordinates.screenContaining(
+            oldFrame,
+            screens: screens,
+            primaryHeight: primaryHeight
+        ) ?? screens.first else {
+            return Outcome(text: "No display found.", kind: .failure)
+        }
+
+        let usable = ScreenCoordinates.usableAreaAX(of: screen, primaryHeight: primaryHeight, fullHeight: fullHeight)
+        let layout = LayoutCalculator.layout(forUsableArea: usable)
+        let appName = NSRunningApplication(processIdentifier: appPid)?.localizedName ?? "the window"
+
+        switch target {
+        case .custom(let zone):
+            return move([(window, zone.frame(in: usable))], appName: appName)
+
+        case .action(let action):
+            switch action {
+            case .center169:
+                return move([(window, layout.center169)], appName: appName)
+            case .leftRemainder, .rightRemainder:
+                let zone: Zone = action == .leftRemainder ? .leftRemainder : .rightRemainder
+                guard let target = layout.frame(for: zone) else {
+                    return Outcome(
+                        text: "This display is narrower than 16:9. There is no room beside the center zone.",
+                        kind: .info
+                    )
+                }
+                return move([(window, target)], appName: appName)
+            case .centerLeft:
+                return move([(window, layout.centerLeft)], appName: appName)
+            case .centerRight:
+                return move([(window, layout.centerRight)], appName: appName)
+            case .fullScreen:
+                // The whole display frame, including the area under the menu bar and Dock.
+                let displayFrame = ScreenCoordinates.screenAXFrame(screen, primaryHeight: primaryHeight)
+                return move([(window, displayFrame)], appName: appName)
+            case .splitCenter, .splitScreen:
+                let leftTarget = action == .splitCenter ? layout.centerLeft : layout.screenLeftHalf
+                let rightTarget = action == .splitCenter ? layout.centerRight : layout.screenRightHalf
+                let displayFrame = ScreenCoordinates.screenAXFrame(screen, primaryHeight: primaryHeight)
+
+                if let second = WindowOrder.secondWindow(
+                    afterPid: appPid,
+                    focusedFrame: oldFrame,
+                    displayFrameAX: displayFrame,
+                    excludingPid: ownPid
+                ) {
+                    return move([(window, leftTarget), (second, rightTarget)], appName: appName)
+                }
+
+                // No second window: place only the focused window in the left target zone.
+                let fallback = move([(window, leftTarget)], appName: appName)
+                guard fallback.kind != .failure else { return fallback }
+                let hint = settings.shortcut(for: .centerRight).displayString
+                return Outcome(
+                    text: "No second window found. Focus another window and use Center right (\(hint)).",
+                    kind: .info
+                )
+            case .undo:
+                return undo()
+            }
+        }
+    }
+
+    private func candidateWindow(pid: pid_t) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(pid)
+        if let window = ax.axElement(app, kAXFocusedWindowAttribute as CFString) {
+            return window
+        }
+        if let window = ax.axElement(app, kAXMainWindowAttribute as CFString) {
+            return window
+        }
+        return ax.windows(pid: pid).first
+    }
+
+    private func move(_ pairs: [(AXUIElement, CGRect)], appName: String) -> Outcome {
+        var undoItems: [UndoItem] = []
+        var warning: String?
+        var movedCount = 0
+        var failure: String?
+
+        for (window, target) in pairs {
+            guard let pid = ax.pid(of: window), let before = ax.frame(of: window) else {
+                failure = "Could not read the window position."
+                break
+            }
+            undoItems.append(UndoItem(element: window, frame: before, pid: pid))
+            guard let accepted = ax.applyFrame(target, to: window) else {
+                failure = "Could not move the window."
+                break
+            }
+            movedCount += 1
+            if warning == nil {
+                warning = FrameCheck.mismatchMessage(target: target, accepted: accepted)
+            }
+        }
+
+        if movedCount > 0 {
+            pushUndo(undoItems)
+        }
+        if let failure {
+            if movedCount == 0 {
+                return Outcome(text: failure, kind: .failure)
+            }
+            return Outcome(text: "Moved \(movedCount) window, but could not move the rest. \(failure)", kind: .info)
+        }
+        guard movedCount > 0 else {
+            return Outcome(text: "No window was moved.", kind: .failure)
+        }
+        if let warning {
+            return Outcome(text: warning, kind: .info)
+        }
+        return Outcome(text: movedCount == 1 ? "Moved \(appName)." : "Moved two windows.", kind: .success)
+    }
+
+    // MARK: Undo
+
+    private func pushUndo(_ items: [UndoItem]) {
+        guard !items.isEmpty else { return }
+        undoStack.append(items)
+        if undoStack.count > maxUndoSteps {
+            undoStack.removeFirst(undoStack.count - maxUndoSteps)
+        }
+    }
+
+    private func undo() -> Outcome {
+        guard let step = undoStack.popLast() else {
+            return Outcome(text: "Nothing to undo.", kind: .info)
+        }
+        var restored = 0
+        var skipped = 0
+        for item in step.reversed() {
+            guard ax.isWindowAlive(item.element, pid: item.pid) else {
+                skipped += 1
+                continue
+            }
+            if ax.applyFrame(item.frame, to: item.element) != nil {
+                restored += 1
+            } else {
+                skipped += 1
+            }
+        }
+        if restored == 0 {
+            return Outcome(text: "Could not restore the last window.", kind: .failure)
+        }
+        if skipped > 0 {
+            return Outcome(
+                text: "Restored \(restored) window. \(skipped) window was closed or could not be restored.",
+                kind: .info
+            )
+        }
+        return Outcome(text: "Restored the last layout.", kind: .success)
+    }
+}

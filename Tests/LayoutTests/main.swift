@@ -1,0 +1,565 @@
+import Foundation
+import CoreGraphics
+import WindowManagerCore
+
+// Pure layout and shortcut checks (plan section 11).
+// Run with: swift run LayoutTests
+
+var checkCount = 0
+var failureCount = 0
+
+func check(_ condition: Bool, _ message: String, line: Int = #line) {
+    checkCount += 1
+    if !condition {
+        failureCount += 1
+        print("FAIL line \(line): \(message)")
+    }
+}
+
+func checkEqual<T: Equatable>(_ a: T, _ b: T, _ message: String = "", line: Int = #line) {
+    checkCount += 1
+    if a != b {
+        failureCount += 1
+        print("FAIL line \(line): \(a) != \(b) \(message)")
+    }
+}
+
+func section(_ name: String) {
+    print("— \(name)")
+}
+
+// MARK: G9 at 5120 × 1440 usable area (plan section 3.2)
+
+section("G9 exact table")
+do {
+    let area = CGRect(x: 0, y: 0, width: 5120, height: 1440)
+    let layout = LayoutCalculator.layout(forUsableArea: area)
+    checkEqual(layout.center169, CGRect(x: 1280, y: 0, width: 2560, height: 1440))
+    checkEqual(layout.leftRemainder, CGRect(x: 0, y: 0, width: 1280, height: 1440))
+    checkEqual(layout.rightRemainder, CGRect(x: 3840, y: 0, width: 1280, height: 1440))
+    checkEqual(layout.centerLeft, CGRect(x: 1280, y: 0, width: 1280, height: 1440))
+    checkEqual(layout.centerRight, CGRect(x: 2560, y: 0, width: 1280, height: 1440))
+    checkEqual(layout.screenLeftHalf, CGRect(x: 0, y: 0, width: 2560, height: 1440))
+    checkEqual(layout.screenRightHalf, CGRect(x: 2560, y: 0, width: 2560, height: 1440))
+    check(layout.hasRemainders, "G9 has remainders")
+}
+
+// MARK: G9 with a 40-point menu bar (usable 5120 × 1400)
+
+section("G9 with menu bar")
+do {
+    let area = CGRect(x: 0, y: 40, width: 5120, height: 1400)
+    let layout = LayoutCalculator.layout(forUsableArea: area)
+    let center = layout.center169
+
+    checkEqual(center.minY, 40)
+    checkEqual(center.height, 1400)
+    check(abs(center.height * 16 / 9 - center.width) <= 1, "16:9 within 1 point")
+    let leftGap = center.minX - area.minX
+    let rightGap = area.maxX - center.maxX
+    check(abs(leftGap - rightGap) <= 1, "center is centered")
+    if let left = layout.leftRemainder, let right = layout.rightRemainder {
+        check(abs(left.width - right.width) <= 1, "remainders about equal")
+        checkEqual(left.minX, 0)
+        checkEqual(left.maxX, center.minX)
+        checkEqual(center.maxX, right.minX)
+        checkEqual(right.maxX, 5120)
+        checkEqual(layout.centerLeft.maxX, layout.centerRight.minX)
+        checkEqual(layout.centerLeft.minX, center.minX)
+        checkEqual(layout.centerRight.maxX, center.maxX)
+    } else {
+        check(false, "G9 with menu bar still has remainders")
+    }
+}
+
+// MARK: 16:9 screen (1920 × 1080)
+
+section("16:9 screen")
+do {
+    let area = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+    let layout = LayoutCalculator.layout(forUsableArea: area)
+    checkEqual(layout.center169, area)
+    check(layout.leftRemainder == nil, "no left remainder")
+    check(layout.rightRemainder == nil, "no right remainder")
+    check(!layout.hasRemainders, "no remainders flag")
+    check(layout.frame(for: .leftRemainder) == nil, "left remainder frame is nil")
+    checkEqual(layout.centerLeft, CGRect(x: 0, y: 0, width: 960, height: 1080))
+    checkEqual(layout.centerRight, CGRect(x: 960, y: 0, width: 960, height: 1080))
+}
+
+// MARK: MacBook M5 screen (2880 × 1864 pixels = 1440 × 932 points at 2×)
+
+section("MacBook M5 screen: pixels vs points")
+do {
+    // The MacBook M5 display is 2880 × 1864 pixels. At 2× it is 1440 × 932 points.
+    // macOS window positions use points, so the layout uses 1440 × 932, not the pixel size.
+    let screen = ScreenSnapshot(
+        name: "Built-in Retina Display",
+        cocoaFrame: CGRect(x: 0, y: 0, width: 1440, height: 932),
+        cocoaVisibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 895),
+        pixelWidth: 2880,
+        pixelHeight: 1864
+    )
+    checkEqual(screen.pixelWidth, 2880)
+    checkEqual(screen.pixelHeight, 1864)
+    checkEqual(screen.cocoaFrame.width, 1440)
+    checkEqual(screen.cocoaFrame.height, 932)
+    checkEqual(CGFloat(screen.pixelWidth) / screen.cocoaFrame.width, 2, "pixels are twice the points")
+
+    let area = CGRect(x: 0, y: 0, width: 1440, height: 932)
+    let layout = LayoutCalculator.layout(forUsableArea: area)
+    check(layout.leftRemainder == nil, "no left remainder")
+    check(layout.rightRemainder == nil, "no right remainder")
+    check(!layout.hasRemainders, "no remainders flag")
+
+    let center = layout.center169
+    checkEqual(center.minX, 0)
+    checkEqual(center.width, 1440)
+    checkEqual(center.height, 810)
+    checkEqual(center.minY, 61)
+    check(abs(center.height * 16 / 9 - center.width) <= 1, "16:9 within 1 point")
+    check(abs(center.minY - (area.maxY - center.maxY)) <= 1, "centered vertically")
+
+    checkEqual(layout.centerLeft.minX, center.minX)
+    checkEqual(layout.centerLeft.maxX, layout.centerRight.minX)
+    checkEqual(layout.centerRight.maxX, center.maxX)
+    checkEqual(layout.centerLeft.minY, center.minY)
+    checkEqual(layout.centerRight.height, center.height)
+    check(abs(layout.centerLeft.width - layout.centerRight.width) <= 1, "halves equal")
+
+    checkEqual(layout.screenLeftHalf, CGRect(x: 0, y: 0, width: 720, height: 932))
+    checkEqual(layout.screenRightHalf, CGRect(x: 720, y: 0, width: 720, height: 932))
+}
+
+// MARK: Custom zones
+
+section("Custom zones")
+do {
+    let g9 = CGRect(x: 0, y: 0, width: 5120, height: 1440)
+    let zone = CustomZone(
+        name: "Quarter",
+        x: 0.25,
+        y: 0,
+        width: 0.5,
+        height: 0.5,
+        shortcut: Shortcut(keyCode: 18, modifiers: [.control, .option])
+    )
+    checkEqual(zone.frame(in: g9), CGRect(x: 1280, y: 0, width: 2560, height: 720))
+
+    // The same fractions work on the MacBook M5 screen (1440 × 932 points).
+    let mac = CGRect(x: 0, y: 0, width: 1440, height: 932)
+    let onMac = zone.frame(in: mac)
+    checkEqual(onMac, CGRect(x: 360, y: 0, width: 720, height: 466))
+    check(mac.contains(onMac), "custom zone inside area")
+
+    // Negative origin display: the zone follows the usable area.
+    let leftDisplay = CGRect(x: -1920, y: 37, width: 1920, height: 1080)
+    let bottomLeft = CustomZone(
+        name: "Bottom left",
+        x: 0,
+        y: 0.5,
+        width: 0.5,
+        height: 0.5,
+        shortcut: zone.shortcut
+    )
+    checkEqual(bottomLeft.frame(in: leftDisplay), CGRect(x: -1920, y: 577, width: 960, height: 540))
+
+    let clamped = CustomZone(
+        name: "Edge",
+        x: 0.9,
+        y: 0.9,
+        width: 0.5,
+        height: 0.5,
+        shortcut: zone.shortcut
+    ).validated()
+    check(abs(clamped.x - 0.5) < 0.0001, "x clamped inside area")
+    check(abs(clamped.y - 0.5) < 0.0001, "y clamped inside area")
+    checkEqual(clamped.width, 0.5)
+    checkEqual(clamped.height, 0.5)
+
+    let tiny = CustomZone(
+        name: "Tiny",
+        x: -1,
+        y: 0,
+        width: 0,
+        height: 0,
+        shortcut: zone.shortcut
+    ).validated()
+    checkEqual(tiny.x, 0)
+    checkEqual(tiny.width, 0.05)
+    checkEqual(tiny.height, 0.05)
+
+    // Center H and Center V move only one axis at a time and keep the size.
+    let corner = CustomZone(name: "Corner", x: 0, y: 0, width: 0.5, height: 0.5, shortcut: zone.shortcut)
+    let centeredH = corner.centeredHorizontally()
+    check(abs(centeredH.x - 0.25) < 0.0001, "center H sets x")
+    checkEqual(centeredH.y, 0, "center H keeps y")
+    checkEqual(centeredH.width, 0.5, "center H keeps width")
+    checkEqual(centeredH.height, 0.5, "center H keeps height")
+    let centeredV = corner.centeredVertically()
+    checkEqual(centeredV.x, 0, "center V keeps x")
+    check(abs(centeredV.y - 0.25) < 0.0001, "center V sets y")
+    let centeredBoth = corner.centeredHorizontally().centeredVertically()
+    check(abs(centeredBoth.x - 0.25) < 0.0001 && abs(centeredBoth.y - 0.25) < 0.0001, "center H then V")
+
+    let unnamed = CustomZone(name: "  ", x: 0, y: 0, width: 0.5, height: 1, shortcut: zone.shortcut)
+    checkEqual(unnamed.displayName, "Custom zone")
+
+    if let data = try? JSONEncoder().encode(zone),
+       let decoded = try? JSONDecoder().decode(CustomZone.self, from: data) {
+        checkEqual(decoded, zone, "custom zone Codable round trip")
+    } else {
+        check(false, "custom zone Codable round trip failed")
+    }
+
+    let targetA = HotkeyTarget.action(.center169)
+    let targetB = HotkeyTarget.customZone(zone.id)
+    check(targetA != targetB, "hotkey targets differ")
+    checkEqual(Set([targetA, targetB]).count, 2, "hotkey targets hash")
+}
+
+// MARK: Zone presets and fill rest
+
+section("Zone presets")
+do {
+    let g9 = CGSize(width: 5120, height: 1440)
+    let center = ZonePresets.center169Spec(in: g9)
+    check(abs(center.x - 0.25) < 0.0001, "G9 center x")
+    check(abs(center.y) < 0.0001, "G9 center y")
+    check(abs(center.width - 0.5) < 0.0001, "G9 center width")
+    check(abs(center.height - 1) < 0.0001, "G9 center height")
+
+    // The preset must land on the same rectangle as LayoutCalculator on the G9.
+    let g9Area = CGRect(x: 0, y: 0, width: 5120, height: 1440)
+    let layout = LayoutCalculator.layout(forUsableArea: g9Area)
+    let centerZone = CustomZone(
+        name: center.name, x: center.x, y: center.y, width: center.width, height: center.height,
+        shortcut: Shortcut(keyCode: 18, modifiers: [.control, .option])
+    )
+    checkEqual(centerZone.frame(in: g9Area), layout.center169, "preset center matches built-in 16:9")
+
+    let withFill = ZonePresets.specs(for: .center169WithFill, in: g9)
+    checkEqual(withFill.count, 3, "G9 gets center, left, right")
+    checkEqual(withFill[0].name, "Center 16:9")
+    checkEqual(withFill[1].name, "Left")
+    checkEqual(withFill[2].name, "Right")
+
+    let leftZone = CustomZone(
+        name: withFill[1].name, x: withFill[1].x, y: withFill[1].y,
+        width: withFill[1].width, height: withFill[1].height, shortcut: centerZone.shortcut
+    )
+    let rightZone = CustomZone(
+        name: withFill[2].name, x: withFill[2].x, y: withFill[2].y,
+        width: withFill[2].width, height: withFill[2].height, shortcut: centerZone.shortcut
+    )
+    checkEqual(leftZone.frame(in: g9Area), layout.leftRemainder ?? .zero, "left remainder matches built-in")
+    checkEqual(rightZone.frame(in: g9Area), layout.rightRemainder ?? .zero, "right remainder matches built-in")
+
+    // 16:9 display: the 16:9 zone is the whole screen, so there is nothing to fill.
+    let wide = CGSize(width: 1920, height: 1080)
+    checkEqual(ZonePresets.specs(for: .center169WithFill, in: wide).count, 1, "16:9 screen has no rest")
+    let wideCenter = ZonePresets.center169Spec(in: wide)
+    check(abs(wideCenter.x) < 0.0001 && abs(wideCenter.width - 1) < 0.0001, "16:9 center is full screen")
+
+    // MacBook M5 full height (1440 × 932 pt): 16:10, so the 16:9 zone is full width
+    // and the rest is a top strip and a bottom strip.
+    let macFull = CGSize(width: 1440, height: 932)
+    let macSpecs = ZonePresets.specs(for: .center169WithFill, in: macFull)
+    checkEqual(macSpecs.count, 3, "MacBook gets center, top, bottom")
+    checkEqual(macSpecs[0].name, "Center 16:9")
+    checkEqual(macSpecs[1].name, "Top")
+    checkEqual(macSpecs[2].name, "Bottom")
+    check(abs(macSpecs[0].width - 1) < 0.0001, "MacBook center full width")
+    check(abs(macSpecs[0].height - 810.0 / 932.0) < 0.0001, "MacBook center is 16:9")
+    check(abs(macSpecs[0].y - (1 - 810.0 / 932.0) / 2) < 0.0001, "MacBook center is centered vertically")
+    check(abs(macSpecs[1].height - macSpecs[0].y) < 0.0001, "top strip height")
+    check(abs(macSpecs[2].y - (macSpecs[0].y + macSpecs[0].height)) < 0.0001, "bottom strip starts at center bottom")
+    check(abs(macSpecs[1].height + macSpecs[0].height + macSpecs[2].height - 1) < 0.0001, "strips fill the height")
+
+    // Usable area 1440 × 810 pt (16:9 exactly): no room left beside or above/below.
+    let macUsable = CGSize(width: 1440, height: 810)
+    checkEqual(ZonePresets.specs(for: .center169WithFill, in: macUsable).count, 1, "16:9 usable area has no rest")
+}
+
+section("Fill rest around a zone")
+do {
+    let shortcut = Shortcut(keyCode: 18, modifiers: [.control, .option])
+
+    // Centered 16:9 full-height zone on the G9: left and right strips only.
+    let center = CustomZone(name: "Center", x: 0.25, y: 0, width: 0.5, height: 1, shortcut: shortcut)
+    let sides = ZonePresets.fillRemainders(around: center)
+    checkEqual(sides.count, 2, "center full height gives left and right")
+    checkEqual(sides[0].name, "Left")
+    checkEqual(sides[1].name, "Right")
+    check(abs(sides[0].width - 0.25) < 0.0001 && abs(sides[0].x) < 0.0001, "left strip")
+    check(abs(sides[1].x - 0.75) < 0.0001 && abs(sides[1].width - 0.25) < 0.0001, "right strip")
+    check(abs(sides[0].height - 1) < 0.0001, "left strip full height")
+
+    // A zone in the middle: left, right, top and bottom fill the whole area.
+    let middle = CustomZone(name: "Mid", x: 0.25, y: 0.25, width: 0.5, height: 0.5, shortcut: shortcut)
+    let around = ZonePresets.fillRemainders(around: middle)
+    checkEqual(around.map(\.name), ["Left", "Right", "Top", "Bottom"], "four remainders")
+    let totalArea = around.reduce(0.0) { $0 + $1.width * $1.height } + middle.width * middle.height
+    check(abs(totalArea - 1) < 0.0001, "zone and remainders cover the whole area")
+    checkEqual(around[2].width, 1, "top strip full width")
+    checkEqual(around[3].width, 1, "bottom strip full width")
+
+    // A zone that fills the screen has no rest.
+    let full = CustomZone(name: "Full", x: 0, y: 0, width: 1, height: 1, shortcut: shortcut)
+    check(ZonePresets.fillRemainders(around: full).isEmpty, "full zone has no rest")
+
+    // A zone at the left edge has only the rest to its right (and top/bottom when needed).
+    let left = CustomZone(name: "Left", x: 0, y: 0, width: 0.5, height: 1, shortcut: shortcut)
+    let rest = ZonePresets.fillRemainders(around: left)
+    checkEqual(rest.count, 1, "left edge zone gets only right")
+    checkEqual(rest[0].name, "Right")
+    check(abs(rest[0].x - 0.5) < 0.0001 && abs(rest[0].width - 0.5) < 0.0001, "right half")
+
+    // A tiny strip (under 5%) is left out because a zone cannot be that small.
+    let nearlyFull = CustomZone(name: "Big", x: 0.02, y: 0, width: 0.96, height: 1, shortcut: shortcut)
+    check(ZonePresets.fillRemainders(around: nearlyFull).isEmpty, "tiny strips are skipped")
+}
+
+// MARK: Odd sizes
+
+section("Odd sizes have no gaps or overlaps")
+do {
+    let sizes: [(CGFloat, CGFloat)] = [
+        (5121, 1440), (5123, 1399), (2561, 1441), (1729, 1117), (1367, 769), (3841, 2161),
+    ]
+    for (w, h) in sizes {
+        let area = CGRect(x: 0, y: 0, width: w, height: h)
+        let layout = LayoutCalculator.layout(forUsableArea: area)
+        let center = layout.center169
+
+        check(area.contains(center), "\(w)×\(h): center inside area")
+        check(abs(center.height * 16 / 9 - center.width) <= 1, "\(w)×\(h): 16:9 within 1 point")
+        checkEqual(layout.centerLeft.maxX, layout.centerRight.minX, "\(w)×\(h): halves meet")
+        checkEqual(layout.centerLeft.minX, center.minX, "\(w)×\(h): left half starts at center")
+        checkEqual(layout.centerRight.maxX, center.maxX, "\(w)×\(h): right half ends at center")
+        checkEqual(layout.screenLeftHalf.maxX, layout.screenRightHalf.minX, "\(w)×\(h): screen halves meet")
+        checkEqual(layout.screenLeftHalf.minX, 0, "\(w)×\(h): screen left starts at 0")
+        checkEqual(layout.screenRightHalf.maxX, w, "\(w)×\(h): screen right ends at width")
+
+        if let left = layout.leftRemainder, let right = layout.rightRemainder {
+            checkEqual(left.minX, 0, "\(w)×\(h): left remainder starts at 0")
+            checkEqual(left.maxX, center.minX, "\(w)×\(h): left remainder ends at center")
+            checkEqual(center.maxX, right.minX, "\(w)×\(h): right remainder starts at center")
+            checkEqual(right.maxX, w, "\(w)×\(h): right remainder ends at width")
+            check(!left.intersects(center), "\(w)×\(h): left does not overlap center")
+            check(!center.intersects(right), "\(w)×\(h): right does not overlap center")
+        } else {
+            check(!layout.hasRemainders, "\(w)×\(h): no remainders flag")
+            checkEqual(center.minX, 0, "\(w)×\(h): center starts at 0")
+            checkEqual(center.width, w, "\(w)×\(h): center full width")
+        }
+    }
+}
+
+// MARK: Negative screen origin and coordinate conversion
+
+section("Negative screen origin")
+do {
+    let primary = ScreenSnapshot(
+        name: "Built-in",
+        cocoaFrame: CGRect(x: 0, y: 0, width: 1728, height: 1117),
+        cocoaVisibleFrame: CGRect(x: 0, y: 0, width: 1728, height: 1117)
+    )
+    let left = ScreenSnapshot(
+        name: "External",
+        cocoaFrame: CGRect(x: -1920, y: 0, width: 1920, height: 1080),
+        cocoaVisibleFrame: CGRect(x: -1920, y: 0, width: 1920, height: 1080)
+    )
+    let screens = [primary, left]
+    let primaryHeight = ScreenCoordinates.primaryHeight(fromCocoaFrames: screens.map(\.cocoaFrame))
+    checkEqual(primaryHeight, 1117)
+
+    let leftAX = ScreenCoordinates.screenAXFrame(left, primaryHeight: primaryHeight)
+    checkEqual(leftAX, CGRect(x: -1920, y: 37, width: 1920, height: 1080))
+
+    let usable = ScreenCoordinates.usableAreaAX(of: left, primaryHeight: primaryHeight, fullHeight: false)
+    let layout = LayoutCalculator.layout(forUsableArea: usable)
+    checkEqual(layout.center169, CGRect(x: -1920, y: 37, width: 1920, height: 1080))
+    checkEqual(layout.centerLeft, CGRect(x: -1920, y: 37, width: 960, height: 1080))
+    checkEqual(layout.centerRight, CGRect(x: -960, y: 37, width: 960, height: 1080))
+
+    let back = ScreenCoordinates.cocoaRect(fromAX: leftAX, primaryHeight: primaryHeight)
+    checkEqual(back, left.cocoaFrame)
+
+    let window = CGRect(x: -1800, y: 100, width: 800, height: 600)
+    let chosen = ScreenCoordinates.screenContaining(window, screens: screens, primaryHeight: primaryHeight)
+    check(chosen == left, "window on left display picks left display")
+}
+
+// MARK: Full-height option and visible frame
+
+section("Full height option")
+do {
+    let screen = ScreenSnapshot(
+        name: "G9",
+        cocoaFrame: CGRect(x: 0, y: 0, width: 5120, height: 1440),
+        cocoaVisibleFrame: CGRect(x: 0, y: 0, width: 5120, height: 1400)
+    )
+    let visibleAX = ScreenCoordinates.usableAreaAX(of: screen, primaryHeight: 1440, fullHeight: false)
+    checkEqual(visibleAX, CGRect(x: 0, y: 40, width: 5120, height: 1400))
+
+    let fullAX = ScreenCoordinates.usableAreaAX(of: screen, primaryHeight: 1440, fullHeight: true)
+    checkEqual(fullAX, CGRect(x: 0, y: 0, width: 5120, height: 1440))
+
+    let fullLayout = LayoutCalculator.layout(forUsableArea: fullAX)
+    checkEqual(fullLayout.center169, CGRect(x: 1280, y: 0, width: 2560, height: 1440))
+}
+
+// MARK: Default shortcuts
+
+section("Default shortcuts")
+do {
+    var map: [WindowAction: Shortcut] = [:]
+    for action in WindowAction.allCases {
+        let s = action.defaultShortcut
+        check(s.isValid, "\(action) default shortcut is valid")
+        checkEqual(s.modifiers, [.control, .option], "\(action) uses Control+Option")
+        map[action] = s
+    }
+    check(ShortcutChecks.duplicateConflicts(in: map).isEmpty, "defaults have no clashes")
+    checkEqual(WindowAction.center169.defaultShortcut.displayString, "⌃⌥C")
+    checkEqual(WindowAction.leftRemainder.defaultShortcut.displayString, "⌃⌥←")
+    checkEqual(WindowAction.rightRemainder.defaultShortcut.displayString, "⌃⌥→")
+    checkEqual(WindowAction.centerLeft.defaultShortcut.displayString, "⌃⌥[")
+    checkEqual(WindowAction.centerRight.defaultShortcut.displayString, "⌃⌥]")
+    checkEqual(WindowAction.splitCenter.defaultShortcut.displayString, "⌃⌥S")
+    checkEqual(WindowAction.splitScreen.defaultShortcut.displayString, "⌃⌥H")
+    checkEqual(WindowAction.fullScreen.defaultShortcut.displayString, "⌃⌥F")
+    checkEqual(WindowAction.fullScreen.title, "Full screen")
+    checkEqual(WindowAction.undo.defaultShortcut.displayString, "⌃⌥Z")
+
+    map[.undo] = map[.center169]
+    let conflicts = ShortcutChecks.duplicateConflicts(in: map)
+    checkEqual(Set(conflicts[.center169] ?? []), [.undo], "clash reported for center")
+    checkEqual(Set(conflicts[.undo] ?? []), [.center169], "clash reported for undo")
+
+    check(ShortcutChecks.systemWarning(for: Shortcut(keyCode: 12, modifiers: [.command])) != nil, "Cmd+Q warns")
+    check(ShortcutChecks.systemWarning(for: Shortcut(keyCode: 8, modifiers: [])) != nil, "no modifier warns")
+    check(ShortcutChecks.systemWarning(for: WindowAction.center169.defaultShortcut) == nil, "defaults do not warn")
+
+    let original = WindowAction.splitCenter.defaultShortcut
+    if let data = try? JSONEncoder().encode(original),
+       let decoded = try? JSONDecoder().decode(Shortcut.self, from: data) {
+        checkEqual(original, decoded, "shortcut Codable round trip")
+    } else {
+        check(false, "shortcut Codable round trip failed")
+    }
+
+    // Carbon modifier flags: Control 0x1000 + Option 0x0800.
+    checkEqual(WindowAction.center169.defaultShortcut.modifiers.carbonFlags, 0x1800)
+}
+
+// MARK: Zone sets
+
+section("Zone sets")
+do {
+    let shortcutA = Shortcut(keyCode: 18, modifiers: [.control, .option])
+    let shortcutB = Shortcut(keyCode: 19, modifiers: [.control, .option])
+    let zoneA = CustomZone(name: "Center", x: 0.2, y: 0, width: 0.6, height: 1, shortcut: shortcutA)
+    let zoneB = CustomZone(name: "Side", x: 0, y: 0, width: 0.2, height: 1, shortcut: shortcutB)
+    let set = ZoneSet(name: "  Work  ", zones: [zoneA, zoneB])
+    checkEqual(set.displayName, "Work")
+    checkEqual(set.zones.count, 2)
+    let blank = ZoneSet(name: "   ", zones: [zoneA])
+    checkEqual(blank.displayName, "Zone set")
+
+    if let data = try? JSONEncoder().encode(set),
+       let decoded = try? JSONDecoder().decode(ZoneSet.self, from: data) {
+        checkEqual(decoded, set, "zone set Codable round trip")
+        checkEqual(decoded.zones[0].shortcut, shortcutA, "saved shortcut kept")
+    } else {
+        check(false, "zone set Codable round trip failed")
+    }
+
+    // Saved zones keep their fractions, so a set lands on any display size.
+    let macBook = CGRect(x: 0, y: 0, width: 1440, height: 900)
+    let g9 = CGRect(x: 0, y: 0, width: 5120, height: 1400)
+    let onMac = zoneA.frame(in: macBook)
+    let onG9 = zoneA.frame(in: g9)
+    checkEqual(onMac.width, 864)
+    checkEqual(onG9.width, 3072)
+
+    // Full screen action covers the full display frame, not the usable area.
+    let screen = ScreenSnapshot(
+        name: "G9",
+        cocoaFrame: CGRect(x: 0, y: 0, width: 5120, height: 1440),
+        cocoaVisibleFrame: CGRect(x: 0, y: 0, width: 5120, height: 1400)
+    )
+    let full = ScreenCoordinates.screenAXFrame(screen, primaryHeight: 1440)
+    checkEqual(full, CGRect(x: 0, y: 0, width: 5120, height: 1440))
+}
+
+// MARK: Preview displays
+
+section("Preview displays")
+do {
+    check(ZonePreviewDisplay.connected.previewUsableSize == nil, "connected preview uses the real display")
+    check(ZonePreviewDisplay.connected.previewPixelSize == nil, "connected has no fixed pixels")
+
+    // MacBook preview: narrower than 16:9, so the 16:9 zone is full width and centered.
+    if let mac = ZonePreviewDisplay.macBook.previewUsableSize {
+        checkEqual(mac, CGSize(width: 1440, height: 900))
+        let layout = LayoutCalculator.layout(forUsableArea: CGRect(origin: .zero, size: mac))
+        checkEqual(layout.center169, CGRect(x: 0, y: 45, width: 1440, height: 810))
+        check(!layout.hasRemainders, "MacBook preview has no side remainders")
+    } else {
+        check(false, "MacBook preview size missing")
+    }
+
+    // 16:9 monitor preview: the 16:9 zone fills the usable area, no remainders.
+    if let normal = ZonePreviewDisplay.monitor169.previewUsableSize {
+        checkEqual(normal, CGSize(width: 1920, height: 1080))
+        let layout = LayoutCalculator.layout(forUsableArea: CGRect(origin: .zero, size: normal))
+        checkEqual(layout.center169, CGRect(origin: .zero, size: normal))
+        check(!layout.hasRemainders, "16:9 preview has no side remainders")
+    } else {
+        check(false, "16:9 preview size missing")
+    }
+
+    // 21:9 ultrawide preview: center 16:9 with left and right remainders.
+    if let wide = ZonePreviewDisplay.ultrawide219.previewUsableSize {
+        checkEqual(wide, CGSize(width: 3440, height: 1400))
+        let layout = LayoutCalculator.layout(forUsableArea: CGRect(origin: .zero, size: wide))
+        check(layout.hasRemainders, "21:9 preview has side remainders")
+        checkEqual(layout.center169.height, 1400)
+        check(abs(layout.center169.width - 1400 * 16 / 9) < 1, "21:9 center is 16:9")
+    } else {
+        check(false, "21:9 preview size missing")
+    }
+
+    // G9 OLED preview: 5120 × 1440 display, 32:9, with side remainders.
+    if let g9 = ZonePreviewDisplay.odysseyG9.previewUsableSize,
+       let g9px = ZonePreviewDisplay.odysseyG9.previewPixelSize {
+        checkEqual(g9px, CGSize(width: 5120, height: 1440))
+        checkEqual(g9, CGSize(width: 5120, height: 1400))
+        let layout = LayoutCalculator.layout(forUsableArea: CGRect(origin: .zero, size: g9))
+        check(layout.hasRemainders, "G9 preview has side remainders")
+        checkEqual(layout.center169.height, 1400)
+        check(abs(layout.center169.width - 1400 * 16 / 9) < 1, "G9 center is 16:9")
+        check(abs(layout.center169.midX - 2560) <= 0.5, "G9 center is horizontally centered")
+    } else {
+        check(false, "G9 preview size missing")
+    }
+
+    checkEqual(ZonePreviewDisplay.allCases.count, 5, "five preview shapes")
+}
+
+// MARK: Frame check
+
+section("Frame check")
+do {
+    let target = CGRect(x: 100, y: 50, width: 800, height: 600)
+    check(FrameCheck.mismatchMessage(target: target, accepted: CGRect(x: 100, y: 50, width: 800, height: 600)) == nil, "exact match ok")
+    check(FrameCheck.mismatchMessage(target: target, accepted: CGRect(x: 102, y: 50, width: 798, height: 600)) == nil, "small difference ok")
+    check(FrameCheck.mismatchMessage(target: target, accepted: CGRect(x: 100, y: 50, width: 500, height: 400)) != nil, "large difference warns")
+    check(FrameCheck.framesMatch(target, CGRect(x: 101, y: 51, width: 800, height: 600)), "framesMatch tolerance")
+}
+
+print("")
+print("\(checkCount) checks, \(failureCount) failed")
+exit(failureCount == 0 ? 0 : 1)
