@@ -8,11 +8,14 @@ public enum ZonePreset: String, CaseIterable, Sendable {
     /// One centered 16:9 zone plus zones for the empty space around it
     /// (left/right on wide screens, top/bottom on tall screens).
     case center169WithFill
+    /// Four equal full-height columns.
+    case fourColumns
 
     public var title: String {
         switch self {
         case .center169: return "Center 16:9"
         case .center169WithFill: return "Center 16:9 + fill rest"
+        case .fourColumns: return "4 columns"
         }
     }
 }
@@ -101,6 +104,16 @@ public enum ZonePresets {
                 shortcut: Shortcut(keyCode: 0, modifiers: [])
             )
             return [center] + fillRemainders(around: zone)
+        case .fourColumns:
+            return (0..<4).map { index in
+                ZoneSpec(
+                    name: "Column \(index + 1)",
+                    x: Double(index) / 4,
+                    y: 0,
+                    width: 0.25,
+                    height: 1
+                )
+            }
         }
     }
 }

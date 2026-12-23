@@ -193,10 +193,11 @@ public enum WindowAction: String, CaseIterable, Codable, Sendable {
     }
 }
 
-/// A shortcut target: a built-in action, a custom zone, or a named window setup.
+/// A shortcut target: a built-in action, a custom zone, a zone preset, or a named window setup.
 public enum HotkeyTarget: Hashable, Sendable {
     case action(WindowAction)
     case customZone(UUID)
+    case zoneSet(UUID)
     case windowSetup(UUID)
 }
 

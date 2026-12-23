@@ -2,8 +2,8 @@ import Foundation
 import Combine
 import WindowManagerCore
 
-/// Saves shortcuts, custom zones (default and per display), window setups, and the layout
-/// option in UserDefaults.
+/// Saves shortcuts, custom zones (default and per display), named zone presets,
+/// window setups, and the layout option in UserDefaults.
 final class SettingsStore: ObservableObject {
     static let shared = SettingsStore()
 
@@ -11,8 +11,10 @@ final class SettingsStore: ObservableObject {
         static let shortcuts = "shortcuts.v1"
         static let customZones = "customZones.v1"
         static let zoneSets = "zoneSets.v1"
+        static let activePresets = "activePresets.v1"
         static let displayProfiles = "displayProfiles.v1"
         static let windowSetups = "windowSetups.v1"
+        static let hiddenActions = "hiddenActions.v1"
         static let useFullHeight = "useFullHeight"
         static let snapToEdges = "snapToEdges"
         static let didShowPermissionExplanation = "didShowPermissionExplanation"
@@ -30,9 +32,14 @@ final class SettingsStore: ObservableObject {
         didSet { saveCustomZones() }
     }
 
-    /// Named saved sets of custom zones.
+    /// Named zone presets (zone sets). Each preset can toggle its zones on a display.
     @Published var zoneSets: [ZoneSet] {
         didSet { saveZoneSets() }
+    }
+
+    /// Which preset is active on each display. Keys come from `PresetZones.key(forDisplayNamed:)`.
+    @Published var activePresets: [String: PresetSelection] {
+        didSet { saveActivePresets() }
     }
 
     /// Zone sets for specific displays, matched by display name.
@@ -43,6 +50,11 @@ final class SettingsStore: ObservableObject {
     /// Named window setups. Each setup moves matching app windows into zones.
     @Published var windowSetups: [WindowSetup] {
         didSet { saveWindowSetups() }
+    }
+
+    /// Built-in actions hidden from the menu bar panel. Their shortcuts still work.
+    @Published var hiddenActions: Set<WindowAction> {
+        didSet { saveHiddenActions() }
     }
 
     /// false: respect the menu bar and Dock (usable area).
@@ -88,6 +100,12 @@ final class SettingsStore: ObservableObject {
         } else {
             self.zoneSets = []
         }
+        if let data = defaults.data(forKey: Keys.activePresets),
+           let decoded = try? JSONDecoder().decode([String: PresetSelection].self, from: data) {
+            self.activePresets = decoded
+        } else {
+            self.activePresets = [:]
+        }
         if let data = defaults.data(forKey: Keys.displayProfiles),
            let decoded = try? JSONDecoder().decode([DisplayZoneProfile].self, from: data) {
             self.displayProfiles = decoded
@@ -100,6 +118,8 @@ final class SettingsStore: ObservableObject {
         } else {
             self.windowSetups = []
         }
+        let savedHidden = defaults.stringArray(forKey: Keys.hiddenActions) ?? []
+        self.hiddenActions = Set(savedHidden.compactMap(WindowAction.init(rawValue:)))
         self.useFullHeight = defaults.bool(forKey: Keys.useFullHeight)
         if defaults.object(forKey: Keys.snapToEdges) == nil {
             self.snapToEdges = true
@@ -108,7 +128,7 @@ final class SettingsStore: ObservableObject {
         }
     }
 
-    // MARK: Shortcuts
+    // MARK: Shortcuts and menu visibility
 
     func shortcut(for action: WindowAction) -> Shortcut {
         shortcuts[action] ?? action.defaultShortcut
@@ -132,19 +152,74 @@ final class SettingsStore: ObservableObject {
         ShortcutChecks.duplicateConflicts(in: shortcuts)
     }
 
+    /// Built-in actions shown in the menu bar panel, in their usual order.
+    var shownActions: [WindowAction] {
+        WindowAction.allCases.filter { !hiddenActions.contains($0) }
+    }
+
+    /// Shows or hides a built-in action in the menu bar panel. Its shortcut still works.
+    func setAction(_ action: WindowAction, shown: Bool) {
+        if shown {
+            hiddenActions.remove(action)
+        } else {
+            hiddenActions.insert(action)
+        }
+    }
+
     // MARK: Custom zones
 
-    /// Zones for a display: its own set when one exists, otherwise the default zones.
-    func zones(forDisplay name: String?) -> [CustomZone] {
+    /// Base zones for a display: its own set when one exists, otherwise the default zones.
+    /// This ignores any active preset.
+    func baseZones(forDisplay name: String?) -> [CustomZone] {
         DisplayZones.zones(forDisplayNamed: name, profiles: displayProfiles, defaultZones: customZones)
     }
 
-    /// All custom zones: the default set plus every display profile.
-    var allZones: [CustomZone] {
-        customZones + displayProfiles.flatMap(\.zones)
+    /// Zones in use on a display: the active preset's zones when one is active,
+    /// otherwise the display's base zones.
+    func zones(forDisplay name: String?) -> [CustomZone] {
+        PresetZones.zones(
+            forDisplayNamed: name,
+            presets: zoneSets,
+            choices: activePresets,
+            profiles: displayProfiles,
+            defaultZones: customZones
+        )
     }
 
-    /// A zone by id from the default set or any display profile.
+    /// The preset that is active on a display, if any.
+    func activePreset(forDisplay name: String?) -> ZoneSet? {
+        PresetZones.activePreset(forDisplayNamed: name, presets: zoneSets, choices: activePresets)
+    }
+
+    func activePresetID(forDisplay name: String?) -> UUID? {
+        activePreset(forDisplay: name)?.id
+    }
+
+    /// All custom zones: the default set, every display profile, and every preset, once each.
+    var allZones: [CustomZone] {
+        var seen = Set<UUID>()
+        var result: [CustomZone] = []
+        let lists = [customZones, displayProfiles.flatMap(\.zones), zoneSets.flatMap(\.zones)]
+        for zone in lists.flatMap({ $0 }) where seen.insert(zone.id).inserted {
+            result.append(zone)
+        }
+        return result
+    }
+
+    /// Zones that are in use now on at least one display, once each. These get global shortcuts.
+    var registeredZones: [CustomZone] {
+        var seen = Set<UUID>()
+        var result: [CustomZone] = []
+        for key in PresetZones.displayKeys(profiles: displayProfiles, choices: activePresets) {
+            let name = key.isEmpty ? nil : key
+            for zone in zones(forDisplay: name) where seen.insert(zone.id).inserted {
+                result.append(zone)
+            }
+        }
+        return result
+    }
+
+    /// A zone by id from any set.
     func zone(withID id: UUID) -> CustomZone? {
         allZones.first { $0.id == id }
     }
@@ -154,9 +229,18 @@ final class SettingsStore: ObservableObject {
         return trimmed
     }
 
-    /// Edits the default zone list (display == nil) or the profile for a display.
+    /// Edits the zones shown for a display: the active preset's zones when one is active,
+    /// otherwise the display's own set, otherwise the default set.
     private func mutateZones(display: String?, _ body: (inout [CustomZone]) -> Void) {
-        guard let name = normalizedDisplayName(display) else {
+        let trimmed = normalizedDisplayName(display)
+        if let preset = activePreset(forDisplay: trimmed),
+           let index = zoneSets.firstIndex(where: { $0.id == preset.id }) {
+            var zones = zoneSets[index].zones
+            body(&zones)
+            zoneSets[index].zones = zones
+            return
+        }
+        guard let name = trimmed else {
             var zones = customZones
             body(&zones)
             customZones = zones
@@ -193,9 +277,7 @@ final class SettingsStore: ObservableObject {
     /// Adds a zone with a generated "Zone N" name, for example from a drag on the canvas.
     @discardableResult
     func addCustomZone(x: Double, y: Double, width: Double, height: Double, display: String? = nil) -> UUID {
-        let existing = normalizedDisplayName(display).flatMap { name in
-            displayProfiles.first(where: { $0.displayName.caseInsensitiveCompare(name) == .orderedSame })?.zones
-        } ?? (normalizedDisplayName(display) == nil ? customZones : [])
+        let existing = zones(forDisplay: display)
         return addCustomZone(
             ZoneSpec(name: "Zone \(existing.count + 1)", x: x, y: y, width: width, height: height),
             display: display
@@ -216,10 +298,7 @@ final class SettingsStore: ObservableObject {
     }
 
     private func uniqueZoneName(_ base: String, display: String?) -> String {
-        let zones = normalizedDisplayName(display).flatMap { name in
-            displayProfiles.first(where: { $0.displayName.caseInsensitiveCompare(name) == .orderedSame })?.zones
-        } ?? (normalizedDisplayName(display) == nil ? customZones : [])
-        let existing = Set(zones.map(\.displayName))
+        let existing = Set(zones(forDisplay: display).map(\.displayName))
         if !existing.contains(base) { return base }
         var number = 2
         while existing.contains("\(base) \(number)") {
@@ -228,21 +307,26 @@ final class SettingsStore: ObservableObject {
         return "\(base) \(number)"
     }
 
-    /// Changes one zone by id, in the default set or in any display profile.
+    /// Changes one zone by id, in the default set, in every display profile, and in every preset.
     func updateCustomZone(_ id: UUID, _ change: (inout CustomZone) -> Void) {
-        if let index = customZones.firstIndex(where: { $0.id == id }) {
-            var zone = customZones[index]
+        func updated(_ list: inout [CustomZone]) -> Bool {
+            guard let index = list.firstIndex(where: { $0.id == id }) else { return false }
+            var zone = list[index]
             change(&zone)
-            customZones[index] = zone.validated()
-            return
+            list[index] = zone.validated()
+            return true
         }
-        for profileIndex in displayProfiles.indices {
-            if let zoneIndex = displayProfiles[profileIndex].zones.firstIndex(where: { $0.id == id }) {
-                var zone = displayProfiles[profileIndex].zones[zoneIndex]
-                change(&zone)
-                displayProfiles[profileIndex].zones[zoneIndex] = zone.validated()
-                return
-            }
+        var zones = customZones
+        if updated(&zones) { customZones = zones }
+        for profileIndex in displayProfiles.indices where displayProfiles[profileIndex].zones.contains(where: { $0.id == id }) {
+            var list = displayProfiles[profileIndex].zones
+            _ = updated(&list)
+            displayProfiles[profileIndex].zones = list
+        }
+        for setIndex in zoneSets.indices where zoneSets[setIndex].zones.contains(where: { $0.id == id }) {
+            var list = zoneSets[setIndex].zones
+            _ = updated(&list)
+            zoneSets[setIndex].zones = list
         }
     }
 
@@ -250,17 +334,30 @@ final class SettingsStore: ObservableObject {
         updateCustomZone(id) { $0.shortcut = shortcut }
     }
 
-    /// Removes a zone by id from the default set and from every display profile.
+    func setCustomZoneShowInMenu(_ show: Bool, for id: UUID) {
+        updateCustomZone(id) { $0.showInMenu = show }
+    }
+
+    /// Removes a zone by id from the default set, every display profile, and every preset.
     func removeCustomZone(_ id: UUID) {
         customZones.removeAll { $0.id == id }
         for index in displayProfiles.indices {
             displayProfiles[index].zones.removeAll { $0.id == id }
         }
+        for index in zoneSets.indices {
+            zoneSets[index].zones.removeAll { $0.id == id }
+        }
     }
 
-    /// Removes every zone from the default set, or from one display profile.
+    /// Removes every zone shown for a display: the active preset's zones when one is active,
+    /// otherwise the display's own set, otherwise the default set.
     func removeAllCustomZones(display: String? = nil) {
-        if let name = normalizedDisplayName(display) {
+        let trimmed = normalizedDisplayName(display)
+        if activePreset(forDisplay: trimmed) != nil {
+            mutateZones(display: display) { $0.removeAll() }
+            return
+        }
+        if let name = trimmed {
             displayProfiles.removeAll { $0.displayName.caseInsensitiveCompare(name) == .orderedSame }
         } else {
             customZones = []
@@ -298,18 +395,57 @@ final class SettingsStore: ObservableObject {
         updateWindowSetup(id) { $0.shortcut = shortcut }
     }
 
+    func setWindowSetupShowInMenu(_ show: Bool, for id: UUID) {
+        updateWindowSetup(id) { $0.showInMenu = show }
+    }
+
     func removeWindowSetup(_ id: UUID) {
         windowSetups.removeAll { $0.id == id }
     }
 
-    // MARK: Zone sets
+    // MARK: Presets (zone sets)
 
-    /// Saves the current zones as a named set. Replaces the zones of a set with the same name.
+    /// Toggles a preset on a display: switches to it, or back to the previous preset when it
+    /// is already active. Does nothing when there is no such preset.
+    func togglePreset(_ id: UUID, display: String?) {
+        let key = PresetZones.key(forDisplayNamed: display)
+        let current = activePresets[key] ?? PresetSelection()
+        let next = PresetZones.toggled(preset: id, current: current, available: zoneSets)
+        guard next != current else { return }
+        var map = activePresets
+        map[key] = next
+        activePresets = PresetZones.pruned(map, available: zoneSets)
+    }
+
+    /// Sets the active preset for a display. Nil switches back to the display's base zones.
+    func setActivePreset(_ id: UUID?, display: String?) {
+        let key = PresetZones.key(forDisplayNamed: display)
+        var map = activePresets
+        let current = map[key] ?? PresetSelection()
+        if let id {
+            guard zoneSets.contains(where: { $0.id == id }) else { return }
+            guard current.active != id else { return }
+            map[key] = PresetSelection(active: id, previous: current.active)
+        } else {
+            guard current.active != nil else { return }
+            map[key] = PresetSelection(active: nil, previous: current.active)
+        }
+        activePresets = PresetZones.pruned(map, available: zoneSets)
+    }
+
+    /// Saves the zones shown for a display (or the default zones) as a named preset.
+    /// Replaces the zones of a preset with the same name. A new preset gets the first free shortcut.
     @discardableResult
-    func saveZoneSet(named rawName: String) -> UUID? {
-        guard !customZones.isEmpty else { return nil }
+    func saveZoneSet(named rawName: String, display: String? = nil) -> UUID? {
+        let source = zones(forDisplay: display)
+        guard !source.isEmpty else { return nil }
         let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let zones = customZones.map { $0.validated() }
+        // Fresh zone ids keep the saved preset independent from the zones it was copied from.
+        let zones = source.map { zone -> CustomZone in
+            var copy = zone.validated()
+            copy.id = UUID()
+            return copy
+        }
         if !trimmed.isEmpty,
            let index = zoneSets.firstIndex(where: {
                $0.displayName.caseInsensitiveCompare(trimmed) == .orderedSame
@@ -318,21 +454,29 @@ final class SettingsStore: ObservableObject {
             return zoneSets[index].id
         }
         let name = trimmed.isEmpty ? uniqueZoneSetName() : trimmed
-        let set = ZoneSet(name: name, zones: zones)
+        let set = ZoneSet(name: name, zones: zones, shortcut: nextFreeShortcut())
         zoneSets.append(set)
         return set.id
     }
 
-    /// Replaces the current zones with a saved set.
-    @discardableResult
-    func loadZoneSet(_ id: UUID) -> Bool {
-        guard let set = zoneSets.first(where: { $0.id == id }) else { return false }
-        customZones = set.zones.map { $0.validated() }
-        return true
+    func renameZoneSet(_ id: UUID, _ name: String) {
+        guard let index = zoneSets.firstIndex(where: { $0.id == id }) else { return }
+        zoneSets[index].name = name
+    }
+
+    func setZoneSetShortcut(_ shortcut: Shortcut?, for id: UUID) {
+        guard let index = zoneSets.firstIndex(where: { $0.id == id }) else { return }
+        zoneSets[index].shortcut = shortcut
+    }
+
+    func setZoneSetShowInMenu(_ show: Bool, for id: UUID) {
+        guard let index = zoneSets.firstIndex(where: { $0.id == id }) else { return }
+        zoneSets[index].showInMenu = show
     }
 
     func deleteZoneSet(_ id: UUID) {
         zoneSets.removeAll { $0.id == id }
+        activePresets = PresetZones.pruned(activePresets, available: zoneSets)
     }
 
     private func uniqueZoneSetName() -> String {
@@ -350,10 +494,21 @@ final class SettingsStore: ObservableObject {
         }
     }
 
+    private func saveActivePresets() {
+        if let data = try? JSONEncoder().encode(activePresets) {
+            defaults.set(data, forKey: Keys.activePresets)
+        }
+    }
+
+    private func saveHiddenActions() {
+        defaults.set(hiddenActions.map(\.rawValue), forKey: Keys.hiddenActions)
+    }
+
     private var usedShortcuts: Set<Shortcut> {
         Set(shortcuts.values)
-            .union(allZones.map(\.shortcut))
+            .union(registeredZones.map(\.shortcut))
             .union(windowSetups.map(\.shortcut))
+            .union(zoneSets.compactMap(\.shortcut))
     }
 
     private func nextFreeShortcut() -> Shortcut {

@@ -7,6 +7,7 @@ struct PopoverView: View {
     @ObservedObject var settings: SettingsStore
     var onAction: (WindowAction) -> Void
     var onCustomZone: (CustomZone) -> Void
+    var onPreset: (ZoneSet) -> Void
     var onWindowSetup: (WindowSetup) -> Void
     var openSettings: () -> Void
     var openPermissionSettings: () -> Void
@@ -27,7 +28,10 @@ struct PopoverView: View {
             if let message = controller.message {
                 messageBanner(message)
             }
-            actions
+            if !settings.shownActions.isEmpty {
+                actions
+            }
+            presetsSection
             customZonesSection
             windowSetupsSection
             Toggle("Snap windows to zones", isOn: $settings.snapToEdges)
@@ -97,7 +101,7 @@ struct PopoverView: View {
 
     private var actions: some View {
         LazyVGrid(columns: columns, spacing: 8) {
-            ForEach(WindowAction.allCases, id: \.self) { action in
+            ForEach(settings.shownActions, id: \.self) { action in
                 ZoneButton(
                     title: action.title,
                     shortcut: settings.shortcut(for: action),
@@ -115,14 +119,40 @@ struct PopoverView: View {
     }
 
     @ViewBuilder
+    private var presetsSection: some View {
+        let presets = settings.zoneSets.filter(\.showInMenu)
+        if !presets.isEmpty {
+            let activeID = settings.activePresetID(forDisplay: controller.display?.name)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Presets")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                LazyVGrid(columns: columns, spacing: 8) {
+                    ForEach(presets) { preset in
+                        ZoneButton(
+                            title: preset.displayName,
+                            shortcut: preset.shortcut,
+                            enabled: !controller.isBusy,
+                            active: preset.id == activeID
+                        ) {
+                            onPreset(preset)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
     private var customZonesSection: some View {
-        if !displayZones.isEmpty {
+        let zones = displayZones.filter(\.showInMenu)
+        if !zones.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Custom zones")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 LazyVGrid(columns: columns, spacing: 8) {
-                    ForEach(displayZones) { zone in
+                    ForEach(zones) { zone in
                         ZoneButton(
                             title: zone.displayName,
                             shortcut: zone.shortcut,
@@ -138,13 +168,14 @@ struct PopoverView: View {
 
     @ViewBuilder
     private var windowSetupsSection: some View {
-        if !settings.windowSetups.isEmpty {
+        let setups = settings.windowSetups.filter(\.showInMenu)
+        if !setups.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Window setups")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 LazyVGrid(columns: columns, spacing: 8) {
-                    ForEach(settings.windowSetups) { setup in
+                    ForEach(setups) { setup in
                         ZoneButton(
                             title: setup.displayName,
                             shortcut: setup.shortcut,
@@ -211,20 +242,30 @@ struct PopoverView: View {
 
 private struct ZoneButton: View {
     let title: String
-    let shortcut: Shortcut
+    let shortcut: Shortcut?
     let enabled: Bool
+    var active: Bool = false
     let perform: () -> Void
 
     var body: some View {
         Button(action: perform) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.callout)
-                    .lineLimit(1)
-                Text(shortcut.displayString)
-                    .font(.caption)
-                    .monospaced()
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 4) {
+                    Text(title)
+                        .font(.callout)
+                        .lineLimit(1)
+                    if active {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+                if let shortcut {
+                    Text(shortcut.displayString)
+                        .font(.caption)
+                        .monospaced()
+                        .foregroundStyle(.secondary)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 2)

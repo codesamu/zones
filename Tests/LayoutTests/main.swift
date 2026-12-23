@@ -823,6 +823,191 @@ do {
     check(targetA != targetB, "setup hotkey target differs")
 }
 
+// MARK: Named presets, toggling and menu visibility
+
+section("4 column preset")
+do {
+    let specs = ZonePresets.specs(for: .fourColumns, in: CGSize(width: 5120, height: 1440))
+    checkEqual(specs.count, 4, "four columns")
+    checkEqual(specs.map(\.name), ["Column 1", "Column 2", "Column 3", "Column 4"])
+    checkEqual(specs[0].x, 0)
+    checkEqual(specs[1].x, 0.25)
+    checkEqual(specs[2].x, 0.5)
+    checkEqual(specs[3].x, 0.75)
+    for spec in specs {
+        checkEqual(spec.width, 0.25, "column width")
+        checkEqual(spec.height, 1, "full height")
+        checkEqual(spec.y, 0, "starts at the top")
+    }
+    checkEqual(ZonePreset.allCases.count, 3, "three built-in presets")
+    checkEqual(ZonePreset.fourColumns.title, "4 columns")
+}
+
+section("Preset toggle")
+do {
+    let shortcutA = Shortcut(keyCode: 18, modifiers: [.control, .option])
+    let shortcutB = Shortcut(keyCode: 19, modifiers: [.control, .option])
+    let zoneA = CustomZone(name: "Center", x: 0.25, y: 0, width: 0.5, height: 1, shortcut: shortcutA)
+    let zoneB = CustomZone(name: "Column 1", x: 0, y: 0, width: 0.25, height: 1, shortcut: shortcutB)
+    let a = ZoneSet(name: "Center + rest", zones: [zoneA], shortcut: shortcutA)
+    let b = ZoneSet(name: "4 columns", zones: [zoneB], shortcut: shortcutB)
+    let presets = [a, b]
+    let none = PresetSelection()
+
+    // Press A: A becomes active. Press A again: back to no preset.
+    let onA = PresetZones.toggled(preset: a.id, current: none, available: presets)
+    checkEqual(onA.active, a.id, "A becomes active")
+    check(onA.previous == nil, "no previous preset the first time")
+    let offA = PresetZones.toggled(preset: a.id, current: onA, available: presets)
+    check(offA.active == nil, "A toggles off to the base zones")
+    checkEqual(offA.previous, a.id, "A is remembered for the next press")
+    let onAgain = PresetZones.toggled(preset: a.id, current: offA, available: presets)
+    checkEqual(onAgain.active, a.id, "A toggles on again")
+
+    // One key toggles between two presets: A, then B, then A when B's key is pressed again.
+    let onB = PresetZones.toggled(preset: b.id, current: onA, available: presets)
+    checkEqual(onB.active, b.id, "B becomes active")
+    checkEqual(onB.previous, a.id, "A is remembered")
+    let backToA = PresetZones.toggled(preset: b.id, current: onB, available: presets)
+    checkEqual(backToA.active, a.id, "B's key toggles back to A")
+    checkEqual(backToA.previous, b.id, "B is remembered")
+    let backToB = PresetZones.toggled(preset: a.id, current: backToA, available: presets)
+    checkEqual(backToB.active, b.id, "A's key toggles back to B")
+
+    // An unknown preset changes nothing.
+    checkEqual(PresetZones.toggled(preset: UUID(), current: onA, available: presets), onA, "unknown preset ignored")
+
+    // A previous preset that was deleted is not restored.
+    let stale = PresetSelection(active: a.id, previous: UUID())
+    let afterStale = PresetZones.toggled(preset: a.id, current: stale, available: presets)
+    check(afterStale.active == nil, "deleted previous preset is dropped")
+
+    // Pruning removes references to deleted presets.
+    let choices = [
+        "": PresetSelection(active: a.id, previous: UUID()),
+        "g9": PresetSelection(active: UUID(), previous: b.id),
+        "other": PresetSelection(active: UUID(), previous: UUID()),
+    ]
+    let pruned = PresetZones.pruned(choices, available: presets)
+    checkEqual(pruned[""], PresetSelection(active: a.id, previous: nil))
+    checkEqual(pruned["g9"], PresetSelection(active: nil, previous: b.id))
+    check(pruned["other"] == nil, "empty entries are removed")
+}
+
+section("Preset zones per display")
+do {
+    let shortcut = Shortcut(keyCode: 20, modifiers: [.control, .option])
+    let base = CustomZone(name: "Base", x: 0, y: 0, width: 0.5, height: 1, shortcut: shortcut)
+    let profile = CustomZone(name: "G9 base", x: 0, y: 0, width: 0.25, height: 1, shortcut: shortcut)
+    let center = CustomZone(name: "Center", x: 0.25, y: 0, width: 0.5, height: 1, shortcut: shortcut)
+    let columns = CustomZone(name: "Column 1", x: 0, y: 0, width: 0.25, height: 1, shortcut: shortcut)
+    let a = ZoneSet(name: "Center + rest", zones: [center])
+    let b = ZoneSet(name: "4 columns", zones: [columns])
+    let profiles = [DisplayZoneProfile(displayName: "Odyssey G9", zones: [profile])]
+    let defaults = [base]
+
+    checkEqual(PresetZones.key(forDisplayNamed: " Odyssey G9 "), "odyssey g9")
+    checkEqual(PresetZones.key(forDisplayNamed: nil), "")
+
+    let noChoices: [String: PresetSelection] = [:]
+    checkEqual(
+        PresetZones.zones(forDisplayNamed: "Odyssey G9", presets: [a, b], choices: noChoices, profiles: profiles, defaultZones: defaults),
+        [profile],
+        "without a preset the display uses its own set"
+    )
+    checkEqual(
+        PresetZones.zones(forDisplayNamed: "Unknown", presets: [a, b], choices: noChoices, profiles: profiles, defaultZones: defaults),
+        defaults,
+        "unknown display uses the default set"
+    )
+
+    let choices = [PresetZones.key(forDisplayNamed: "Odyssey G9"): PresetSelection(active: b.id)]
+    checkEqual(
+        PresetZones.zones(forDisplayNamed: "Odyssey G9", presets: [a, b], choices: choices, profiles: profiles, defaultZones: defaults),
+        [columns],
+        "active preset replaces the display's zones"
+    )
+    checkEqual(
+        PresetZones.zones(forDisplayNamed: "Other", presets: [a, b], choices: choices, profiles: profiles, defaultZones: defaults),
+        defaults,
+        "one display's preset does not change another display"
+    )
+    check(PresetZones.activePreset(forDisplayNamed: "odyssey g9", presets: [a, b], choices: choices) == b, "active preset ignores case")
+    check(PresetZones.activePreset(forDisplayNamed: "Other", presets: [a, b], choices: choices) == nil, "other display has no active preset")
+
+    // A zone that is not in the active preset is still found by id.
+    checkEqual(
+        PresetZones.zone(withID: profile.id, forDisplayNamed: "Odyssey G9", presets: [a, b], choices: choices, profiles: profiles, defaultZones: defaults)?.id,
+        profile.id
+    )
+    checkEqual(
+        PresetZones.zone(withID: base.id, forDisplayNamed: "Odyssey G9", presets: [a, b], choices: choices, profiles: profiles, defaultZones: defaults)?.id,
+        base.id
+    )
+    checkEqual(
+        PresetZones.zone(withID: center.id, forDisplayNamed: "Odyssey G9", presets: [a, b], choices: choices, profiles: profiles, defaultZones: defaults)?.id,
+        center.id,
+        "a preset zone is found by id"
+    )
+
+    // Display keys cover the default, every profile, and every saved selection.
+    let keys = PresetZones.displayKeys(profiles: profiles, choices: ["hdmi": PresetSelection(active: a.id)])
+    check(keys.contains(""), "display keys include the default")
+    check(keys.contains("odyssey g9"), "display keys include every profile")
+    check(keys.contains("hdmi"), "display keys include saved selections")
+
+    // Preset-specific fields round trip and default correctly.
+    check(a.shortcut == nil, "a preset has no shortcut by default")
+    check(a.showInMenu, "a preset is shown in the menu by default")
+    let withShortcut = ZoneSet(name: "With key", zones: [center], shortcut: shortcut, showInMenu: false)
+    if let data = try? JSONEncoder().encode(withShortcut),
+       let decoded = try? JSONDecoder().decode(ZoneSet.self, from: data) {
+        checkEqual(decoded, withShortcut, "preset Codable round trip")
+        checkEqual(decoded.shortcut, shortcut, "preset shortcut kept")
+        check(!decoded.showInMenu, "preset menu flag kept")
+    } else {
+        check(false, "preset Codable round trip failed")
+    }
+    check(HotkeyTarget.zoneSet(a.id) != HotkeyTarget.windowSetup(a.id), "preset hotkey target differs")
+}
+
+section("Older saved data still loads")
+do {
+    func dataWithoutKeys<T: Encodable>(_ value: T, keys: [String]) -> Data? {
+        guard let data = try? JSONEncoder().encode(value),
+              var object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        for key in keys { object.removeValue(forKey: key) }
+        return try? JSONSerialization.data(withJSONObject: object)
+    }
+
+    let shortcut = Shortcut(keyCode: 18, modifiers: [.control, .option])
+    let zone = CustomZone(name: "Old", x: 0, y: 0, width: 0.5, height: 1, shortcut: shortcut, showInMenu: false)
+    if let data = dataWithoutKeys(zone, keys: ["showInMenu"]),
+       let decoded = try? JSONDecoder().decode(CustomZone.self, from: data) {
+        check(decoded.showInMenu, "old zones show in the menu")
+        checkEqual(decoded.id, zone.id)
+    } else {
+        check(false, "old custom zone decode failed")
+    }
+
+    let set = ZoneSet(name: "Old", zones: [zone], shortcut: shortcut)
+    if let data = dataWithoutKeys(set, keys: ["showInMenu", "shortcut"]),
+       let decoded = try? JSONDecoder().decode(ZoneSet.self, from: data) {
+        check(decoded.shortcut == nil, "old presets have no shortcut")
+        check(decoded.showInMenu, "old presets show in the menu")
+    } else {
+        check(false, "old zone set decode failed")
+    }
+
+    let setup = WindowSetup(name: "Old", shortcut: shortcut, items: [], showInMenu: false)
+    if let data = dataWithoutKeys(setup, keys: ["showInMenu"]),
+       let decoded = try? JSONDecoder().decode(WindowSetup.self, from: data) {
+        check(decoded.showInMenu, "old setups show in the menu")
+    } else {
+        check(false, "old window setup decode failed")
+    }
+}
+
 print("")
 print("\(checkCount) checks, \(failureCount) failed")
 exit(failureCount == 0 ? 0 : 1)

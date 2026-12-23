@@ -66,6 +66,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 guard let self else { return }
                 self.controller.performCustomZone(zone, targetApp: self.focusTracker.lastOtherApp)
             },
+            onPreset: { [weak self] preset in
+                guard let self else { return }
+                self.controller.togglePreset(preset.id, displayName: self.controller.display?.name)
+            },
             onWindowSetup: { [weak self] setup in
                 guard let self else { return }
                 self.controller.performWindowSetup(setup, targetApp: self.focusTracker.lastOtherApp)
@@ -138,6 +142,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             case .customZone(let id):
                 guard let zone = self.settings.zone(withID: id) else { return }
                 self.controller.performCustomZone(zone, targetApp: targetApp)
+            case .zoneSet(let id):
+                self.controller.togglePreset(id, targetApp: targetApp)
             case .windowSetup(let id):
                 guard let setup = self.settings.windowSetups.first(where: { $0.id == id }) else { return }
                 self.controller.performWindowSetup(setup, targetApp: targetApp)
@@ -160,6 +166,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             .dropFirst()
             .sink { [weak self] _ in self?.registerHotkeys() }
             .store(in: &cancellables)
+        settings.$zoneSets
+            .dropFirst()
+            .sink { [weak self] _ in self?.registerHotkeys() }
+            .store(in: &cancellables)
+        settings.$activePresets
+            .dropFirst()
+            .sink { [weak self] _ in self?.registerHotkeys() }
+            .store(in: &cancellables)
     }
 
     private func registerHotkeys() {
@@ -169,8 +183,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 map[.action(action)] = shortcut
             }
         }
-        for zone in settings.allZones {
+        // Only zones that are in use on a display get a shortcut. Presets override base zones.
+        for zone in settings.registeredZones {
             map[.customZone(zone.id)] = zone.shortcut
+        }
+        for set in settings.zoneSets {
+            if let shortcut = set.shortcut {
+                map[.zoneSet(set.id)] = shortcut
+            }
         }
         for setup in settings.windowSetups {
             map[.windowSetup(setup.id)] = setup.shortcut
@@ -186,6 +206,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 name = action.title
             case .customZone(let id):
                 name = settings.zone(withID: id)?.displayName ?? "Custom zone"
+            case .zoneSet(let id):
+                name = settings.zoneSets.first(where: { $0.id == id })?.displayName ?? "Preset"
             case .windowSetup(let id):
                 name = settings.windowSetups.first(where: { $0.id == id })?.displayName ?? "Window setup"
             }

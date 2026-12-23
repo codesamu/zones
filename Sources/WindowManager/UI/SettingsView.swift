@@ -5,6 +5,7 @@ import WindowManagerCore
 private enum ShortcutSlot: Equatable {
     case action(WindowAction)
     case customZone(UUID)
+    case zoneSet(UUID)
     case windowSetup(UUID)
 }
 
@@ -41,6 +42,8 @@ struct SettingsView: View {
                 .tabItem { Text("Shortcuts") }
             zonesTab
                 .tabItem { Text("Zones") }
+            presetsTab
+                .tabItem { Text("Presets") }
             setupsTab
                 .tabItem { Text("Setups") }
             layoutTab
@@ -51,6 +54,15 @@ struct SettingsView: View {
                 .tabItem { Text("About") }
         }
         .frame(width: 760, height: 560)
+        .alert("Save preset", isPresented: $showSaveSetAlert) {
+            TextField("Preset name", text: $newSetName)
+            Button("Save") {
+                settings.saveZoneSet(named: newSetName, display: editDisplay)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Saves the zones shown for this display as a named preset with its own shortcut. A preset with the same name is replaced.")
+        }
         .background(
             KeyCaptureView(
                 isActive: recordingSlot != nil,
@@ -76,6 +88,12 @@ struct SettingsView: View {
             pruneSelection()
         }
         .onChange(of: settings.displayProfiles) { _, _ in
+            pruneSelection()
+        }
+        .onChange(of: settings.zoneSets) { _, _ in
+            pruneSelection()
+        }
+        .onChange(of: settings.activePresets) { _, _ in
             pruneSelection()
         }
     }
@@ -137,6 +155,11 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.red)
                 }
+                if let set = settings.zoneSets.first(where: { $0.shortcut == shortcut }) {
+                    Text("Also used by preset \(set.displayName)")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
                 if let warning {
                     Text(warning)
                         .font(.caption)
@@ -144,6 +167,13 @@ struct SettingsView: View {
                 }
             }
             Spacer()
+            Toggle("Show in menu", isOn: Binding(
+                get: { !settings.hiddenActions.contains(action) },
+                set: { settings.setAction(action, shown: $0) }
+            ))
+            .toggleStyle(.checkbox)
+            .controlSize(.small)
+            .help("Show this action in the menu bar panel. Its shortcut still works when hidden.")
             Button {
                 if isRecording {
                     recordingSlot = nil
@@ -240,7 +270,7 @@ struct SettingsView: View {
                             .fill(Color.secondary.opacity(0.06))
                     )
                     presetRow
-                    zoneSetsRow
+                    presetPickerRow
                 }
 
                 sidebar
@@ -264,15 +294,6 @@ struct SettingsView: View {
             }
         }
         .padding(16)
-        .alert("Save zone set", isPresented: $showSaveSetAlert) {
-            TextField("Set name", text: $newSetName)
-            Button("Save") {
-                settings.saveZoneSet(named: newSetName)
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Saves the current zones and their shortcuts with this name.")
-        }
     }
 
     private var zoneProfileRow: some View {
@@ -336,57 +357,52 @@ struct SettingsView: View {
         }
     }
 
-    private var zoneSetsRow: some View {
-        HStack(spacing: 8) {
-            Text("Zone sets:")
+    private var presetPickerRow: some View {
+        let activeID = settings.activePresetID(forDisplay: editDisplay)
+        return HStack(spacing: 8) {
+            Text("Preset:")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Menu {
-                if settings.zoneSets.isEmpty {
-                    Text("No saved sets")
-                } else {
-                    Section("Load") {
-                        ForEach(settings.zoneSets) { set in
-                            Button("\(set.displayName) (\(set.zones.count) zones)") {
-                                recordingSlot = nil
-                                recorderMessage = nil
-                                if settings.loadZoneSet(set.id) {
-                                    selectedZoneID = settings.customZones.first?.id
-                                }
-                            }
-                        }
-                    }
-                    Section("Delete") {
-                        ForEach(settings.zoneSets) { set in
-                            Button("Delete \(set.displayName)", role: .destructive) {
-                                settings.deleteZoneSet(set.id)
-                            }
-                        }
-                    }
+            Picker("Preset", selection: Binding(
+                get: { activeID },
+                set: { newValue in
+                    recordingSlot = nil
+                    recorderMessage = nil
+                    settings.setActivePreset(newValue, display: editDisplay)
+                    selectedZoneID = settings.zones(forDisplay: editDisplay).first?.id
                 }
-            } label: {
-                Text("Load set")
+            )) {
+                Text("None (custom zones)").tag(UUID?.none)
+                ForEach(settings.zoneSets) { set in
+                    Text("\(set.displayName) (\(set.zones.count) zones)").tag(Optional(set.id))
+                }
             }
-            .controlSize(.small)
-            .disabled(settings.zoneSets.isEmpty)
-            .help("Replace the current zones with a saved set.")
+            .labelsHidden()
+            .frame(maxWidth: 240)
+            .help("Switch this display to a saved preset. Each preset can also have its own shortcut in the Presets tab. The active preset replaces this display's zones for snapping and the menu.")
 
-            Button("Save current…") {
+            Button("Save as preset…") {
                 recordingSlot = nil
                 recorderMessage = nil
-                newSetName = "Zone set \(settings.zoneSets.count + 1)"
+                newSetName = "Preset \(settings.zoneSets.count + 1)"
                 showSaveSetAlert = true
             }
             .controlSize(.small)
-            .disabled(settings.customZones.isEmpty)
-            .help("Save the current zones and their shortcuts as a named set. A saved set with the same name is replaced.")
+            .disabled(editedZones.isEmpty)
+            .help("Save the zones shown for this display as a named preset. A preset with the same name is replaced.")
+
+            if activeID != nil {
+                Text("Preset active")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Spacer()
         }
     }
 
     private var presetRow: some View {
         HStack(spacing: 8) {
-            Text("Presets:")
+            Text("Add zones:")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             ForEach(ZonePreset.allCases, id: \.self) { preset in
@@ -517,6 +533,14 @@ struct SettingsView: View {
             }
             .id(zone.id)
 
+            Toggle("Show in menu", isOn: Binding(
+                get: { zone.showInMenu },
+                set: { settings.setCustomZoneShowInMenu($0, for: zone.id) }
+            ))
+            .toggleStyle(.checkbox)
+            .controlSize(.small)
+            .help("Show this zone's button in the menu bar panel. Its shortcut still works when hidden.")
+
             if let warning {
                 Text(warning)
                     .font(.caption)
@@ -534,11 +558,14 @@ struct SettingsView: View {
         if let action = WindowAction.allCases.first(where: { settings.shortcut(for: $0) == zone.shortcut }) {
             return "Also used by \(action.title)"
         }
-        if let other = settings.allZones.first(where: { $0.id != zone.id && $0.shortcut == zone.shortcut }) {
+        if let other = (settings.registeredZones + editedZones).first(where: { $0.id != zone.id && $0.shortcut == zone.shortcut }) {
             return "Also used by \(other.displayName)"
         }
         if let setup = settings.windowSetups.first(where: { $0.shortcut == zone.shortcut }) {
             return "Also used by setup \(setup.displayName)"
+        }
+        if let set = settings.zoneSets.first(where: { $0.shortcut == zone.shortcut }) {
+            return "Also used by preset \(set.displayName)"
         }
         return ShortcutChecks.systemWarning(for: zone.shortcut)
     }
@@ -559,6 +586,8 @@ struct SettingsView: View {
             settings.setShortcut(newShortcut, for: action)
         case .customZone(let id):
             settings.setCustomZoneShortcut(newShortcut, for: id)
+        case .zoneSet(let id):
+            settings.setZoneSetShortcut(newShortcut, for: id)
         case .windowSetup(let id):
             settings.setWindowSetupShortcut(newShortcut, for: id)
         }
@@ -567,42 +596,53 @@ struct SettingsView: View {
     }
 
     private func clashName(for shortcut: Shortcut, slot: ShortcutSlot) -> String? {
+        func actionClash(excluding excluded: WindowAction? = nil) -> String? {
+            WindowAction.allCases.first { $0 != excluded && settings.shortcut(for: $0) == shortcut }?.title
+        }
         switch slot {
         case .action(let action):
-            for other in WindowAction.allCases where other != action {
-                if settings.shortcut(for: other) == shortcut {
-                    return other.title
-                }
-            }
-            if let zone = settings.allZones.first(where: { $0.shortcut == shortcut }) {
+            if let name = actionClash(excluding: action) { return name }
+            if let zone = settings.registeredZones.first(where: { $0.shortcut == shortcut }) {
                 return zone.displayName
             }
             if let setup = settings.windowSetups.first(where: { $0.shortcut == shortcut }) {
-                return setup.displayName
+                return "setup \(setup.displayName)"
+            }
+            if let set = settings.zoneSets.first(where: { $0.shortcut == shortcut }) {
+                return "preset \(set.displayName)"
             }
         case .customZone(let id):
-            for action in WindowAction.allCases {
-                if settings.shortcut(for: action) == shortcut {
-                    return action.title
-                }
-            }
-            if let zone = settings.allZones.first(where: { $0.id != id && $0.shortcut == shortcut }) {
+            if let name = actionClash() { return name }
+            if let zone = (settings.registeredZones + editedZones).first(where: { $0.id != id && $0.shortcut == shortcut }) {
                 return zone.displayName
             }
             if let setup = settings.windowSetups.first(where: { $0.shortcut == shortcut }) {
-                return setup.displayName
+                return "setup \(setup.displayName)"
             }
-        case .windowSetup(let id):
-            for action in WindowAction.allCases {
-                if settings.shortcut(for: action) == shortcut {
-                    return action.title
-                }
+            if let set = settings.zoneSets.first(where: { $0.shortcut == shortcut }) {
+                return "preset \(set.displayName)"
             }
-            if let zone = settings.allZones.first(where: { $0.shortcut == shortcut }) {
+        case .zoneSet(let id):
+            if let name = actionClash() { return name }
+            if let zone = settings.registeredZones.first(where: { $0.shortcut == shortcut }) {
                 return zone.displayName
             }
-            if let setup = settings.windowSetups.first(where: { $0.id != id && $0.shortcut == shortcut }) {
-                return setup.displayName
+            if let setup = settings.windowSetups.first(where: { $0.shortcut == shortcut }) {
+                return "setup \(setup.displayName)"
+            }
+            if let other = settings.zoneSets.first(where: { $0.id != id && $0.shortcut == shortcut }) {
+                return "preset \(other.displayName)"
+            }
+        case .windowSetup(let id):
+            if let name = actionClash() { return name }
+            if let zone = settings.registeredZones.first(where: { $0.shortcut == shortcut }) {
+                return zone.displayName
+            }
+            if let set = settings.zoneSets.first(where: { $0.shortcut == shortcut }) {
+                return "preset \(set.displayName)"
+            }
+            if let other = settings.windowSetups.first(where: { $0.id != id && $0.shortcut == shortcut }) {
+                return "setup \(other.displayName)"
             }
         }
         return nil
@@ -684,11 +724,19 @@ struct SettingsView: View {
                     }
                     recorderMessage = nil
                     settings.removeWindowSetup(setup.id)
-                } label: {
+                                } label: {
                     Image(systemName: "trash")
                 }
                 .buttonStyle(.borderless)
                 .help("Remove this setup")
+
+                Toggle("Show in menu", isOn: Binding(
+                    get: { setup.showInMenu },
+                    set: { settings.setWindowSetupShowInMenu($0, for: setup.id) }
+                ))
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+                .help("Show this setup's button in the menu bar panel. Its shortcut still works when hidden.")
             }
 
             if let warning {
@@ -831,13 +879,170 @@ struct SettingsView: View {
         if let action = WindowAction.allCases.first(where: { settings.shortcut(for: $0) == setup.shortcut }) {
             return "Also used by \(action.title)"
         }
-        if let zone = settings.allZones.first(where: { $0.shortcut == setup.shortcut }) {
+        if let zone = settings.registeredZones.first(where: { $0.shortcut == setup.shortcut }) {
             return "Also used by \(zone.displayName)"
         }
         if let other = settings.windowSetups.first(where: { $0.id != setup.id && $0.shortcut == setup.shortcut }) {
             return "Also used by \(other.displayName)"
         }
+        if let set = settings.zoneSets.first(where: { $0.shortcut == setup.shortcut }) {
+            return "Also used by preset \(set.displayName)"
+        }
         return ShortcutChecks.systemWarning(for: setup.shortcut)
+    }
+
+    // MARK: Presets
+
+    private var presetsTab: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("A preset is a named set of zones, for example \"Center 16:9 + fill rest\" or \"4 columns\". Give it a shortcut, then press the shortcut to switch the display that holds the focused window to the preset. Press the same shortcut again to switch back to the previous preset, so one key toggles between two layouts. Snapping and the menu use the display's active preset. Click a preset in the Zones tab to pick it from a list instead.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let recorderMessage {
+                Text(recorderMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
+            HStack(spacing: 8) {
+                Text("Zones from:")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Picker("Zones from", selection: $editingDisplayName) {
+                    Text("Default (all displays)").tag("")
+                    ForEach(displayProfileChoices, id: \.self) { name in
+                        Text(name).tag(name)
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 220)
+                .onChange(of: editingDisplayName) { _, _ in
+                    recordingSlot = nil
+                    recorderMessage = nil
+                }
+                Button("Save current zones as preset…") {
+                    recordingSlot = nil
+                    recorderMessage = nil
+                    newSetName = "Preset \(settings.zoneSets.count + 1)"
+                    showSaveSetAlert = true
+                }
+                .controlSize(.small)
+                .disabled(editedZones.isEmpty)
+                Spacer()
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if settings.zoneSets.isEmpty {
+                        Text("No presets yet. Build zones in the Zones tab, then press Save current zones as preset.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(settings.zoneSets) { set in
+                        presetEditor(set)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(16)
+    }
+
+    private func presetEditor(_ set: ZoneSet) -> some View {
+        let isRecording = recordingSlot == .zoneSet(set.id)
+        let warning = presetWarning(set)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                TextField("Preset name", text: Binding(
+                    get: { set.name },
+                    set: { newValue in settings.renameZoneSet(set.id, newValue) }
+                ))
+                .textFieldStyle(.roundedBorder)
+
+                Button {
+                    if isRecording {
+                        recordingSlot = nil
+                        recorderMessage = nil
+                    } else {
+                        recordingSlot = .zoneSet(set.id)
+                        recorderMessage = nil
+                    }
+                } label: {
+                    Text(isRecording ? "Press keys…" : (set.shortcut?.displayString ?? "No shortcut"))
+                        .font(.body.monospaced())
+                        .frame(minWidth: 110)
+                }
+                .buttonStyle(.bordered)
+                .tint(isRecording ? .accentColor : nil)
+
+                if set.shortcut != nil {
+                    Button {
+                        if isRecording {
+                            recordingSlot = nil
+                            recorderMessage = nil
+                        }
+                        settings.setZoneSetShortcut(nil, for: set.id)
+                    } label: {
+                        Image(systemName: "xmark.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Remove the shortcut. The preset stays in the menu and the Zones tab.")
+                }
+
+                Toggle("Show in menu", isOn: Binding(
+                    get: { set.showInMenu },
+                    set: { settings.setZoneSetShowInMenu($0, for: set.id) }
+                ))
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+                .help("Show this preset's button in the menu bar panel. Its shortcut still works when hidden.")
+
+                Button {
+                    if isRecording {
+                        recordingSlot = nil
+                    }
+                    recorderMessage = nil
+                    settings.deleteZoneSet(set.id)
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(.borderless)
+                .help("Delete this preset")
+            }
+
+            if let warning {
+                Text(warning)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Text("\(set.zones.count) zones: " + set.zones.map(\.displayName).joined(separator: ", "))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.06)))
+    }
+
+    private func presetWarning(_ set: ZoneSet) -> String? {
+        guard let shortcut = set.shortcut else { return nil }
+        if let action = WindowAction.allCases.first(where: { settings.shortcut(for: $0) == shortcut }) {
+            return "Also used by \(action.title)"
+        }
+        if let zone = settings.registeredZones.first(where: { $0.shortcut == shortcut }) {
+            return "Also used by \(zone.displayName)"
+        }
+        if let setup = settings.windowSetups.first(where: { $0.shortcut == shortcut }) {
+            return "Also used by setup \(setup.displayName)"
+        }
+        if let other = settings.zoneSets.first(where: { $0.id != set.id && $0.shortcut == shortcut }) {
+            return "Also used by preset \(other.displayName)"
+        }
+        return ShortcutChecks.systemWarning(for: shortcut)
     }
 
     // MARK: Layout

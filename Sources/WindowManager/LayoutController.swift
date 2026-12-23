@@ -149,6 +149,8 @@ final class LayoutController: ObservableObject {
         let fullHeight = settings.useFullHeight
         let profiles = settings.displayProfiles
         let defaultZones = settings.customZones
+        let presets = settings.zoneSets
+        let choices = settings.activePresets
         let appPid: pid_t = {
             guard let targetApp, !targetApp.isTerminated else { return 0 }
             return targetApp.processIdentifier
@@ -166,7 +168,9 @@ final class LayoutController: ObservableObject {
                 primaryHeight: snapshot.primaryHeight,
                 fullHeight: fullHeight,
                 profiles: profiles,
-                defaultZones: defaultZones
+                defaultZones: defaultZones,
+                presets: presets,
+                choices: choices
             )
             DispatchQueue.main.async {
                 self.isBusy = false
@@ -174,6 +178,48 @@ final class LayoutController: ObservableObject {
                 self.messageKind = outcome.kind
                 self.undoCount = self.undoStack.count
             }
+        }
+    }
+
+    /// Switches the display that holds the focused window to preset `id`, or back to the
+    /// previous preset when it is already active. This changes only the active zone set,
+    /// so it needs no Accessibility permission.
+    func togglePreset(_ id: UUID, targetApp: NSRunningApplication?) {
+        let snapshot = screenSnapshots()
+        let pid = targetApp?.processIdentifier ?? 0
+        queue.async { [weak self] in
+            guard let self else { return }
+            var displayName = snapshot.screens.first?.name
+            if pid > 0,
+               let window = self.candidateWindow(pid: pid),
+               let frame = self.ax.frame(of: window),
+               let screen = ScreenCoordinates.screenContaining(
+                   frame,
+                   screens: snapshot.screens,
+                   primaryHeight: snapshot.primaryHeight
+               ) {
+                displayName = screen.name
+            }
+            DispatchQueue.main.async {
+                self.togglePreset(id, displayName: displayName)
+            }
+        }
+    }
+
+    /// Toggles preset `id` for one display. Call on the main thread.
+    func togglePreset(_ id: UUID, displayName: String?) {
+        let before = settings.activePreset(forDisplay: displayName)?.id
+        settings.togglePreset(id, display: displayName)
+        guard let preset = settings.zoneSets.first(where: { $0.id == id }) else { return }
+        if let active = settings.activePreset(forDisplay: displayName) {
+            message = "Preset: \(active.displayName)."
+            messageKind = .success
+        } else if before == id {
+            message = "Back to custom zones."
+            messageKind = .info
+        } else {
+            message = "Preset: \(preset.displayName)."
+            messageKind = .info
         }
     }
 
@@ -188,6 +234,8 @@ final class LayoutController: ObservableObject {
         let fullHeight = settings.useFullHeight
         let profiles = settings.displayProfiles
         let defaultZones = settings.customZones
+        let presets = settings.zoneSets
+        let choices = settings.activePresets
 
         queue.async { [weak self] in
             guard let self else { return }
@@ -206,7 +254,13 @@ final class LayoutController: ObservableObject {
                 screens: snapshot.screens,
                 primaryHeight: snapshot.primaryHeight
             ) ?? snapshot.screens.first else { return }
-            let zones = DisplayZones.zones(forDisplayNamed: screen.name, profiles: profiles, defaultZones: defaultZones)
+            let zones = PresetZones.zones(
+                forDisplayNamed: screen.name,
+                presets: presets,
+                choices: choices,
+                profiles: profiles,
+                defaultZones: defaultZones
+            )
             guard !zones.isEmpty else { return }
             let usable = ScreenCoordinates.usableAreaAX(
                 of: screen,
@@ -246,6 +300,8 @@ final class LayoutController: ObservableObject {
         let fullHeight = settings.useFullHeight
         let profiles = settings.displayProfiles
         let defaultZones = settings.customZones
+        let presets = settings.zoneSets
+        let choices = settings.activePresets
         let ownPid = ProcessInfo.processInfo.processIdentifier
         let appPid: pid_t = {
             guard let targetApp, !targetApp.isTerminated else { return 0 }
@@ -265,6 +321,8 @@ final class LayoutController: ObservableObject {
                 fullHeight: fullHeight,
                 profiles: profiles,
                 defaultZones: defaultZones,
+                presets: presets,
+                choices: choices,
                 ownPid: ownPid
             )
             DispatchQueue.main.async {
@@ -309,6 +367,8 @@ final class LayoutController: ObservableObject {
         fullHeight: Bool,
         profiles: [DisplayZoneProfile],
         defaultZones: [CustomZone],
+        presets: [ZoneSet],
+        choices: [String: PresetSelection],
         ownPid: pid_t
     ) -> Outcome {
         if case .action(.undo) = target {
@@ -347,10 +407,12 @@ final class LayoutController: ObservableObject {
 
         switch target {
         case .custom(let zone):
-            // Use the target display's own zone set when it has one.
-            let resolved = DisplayZones.zone(
+            // Use the target display's active zones: its preset, its own set, or the default set.
+            let resolved = PresetZones.zone(
                 withID: zone.id,
                 forDisplayNamed: screen.name,
+                presets: presets,
+                choices: choices,
                 profiles: profiles,
                 defaultZones: defaultZones
             ) ?? zone
@@ -420,7 +482,9 @@ final class LayoutController: ObservableObject {
         primaryHeight: CGFloat,
         fullHeight: Bool,
         profiles: [DisplayZoneProfile],
-        defaultZones: [CustomZone]
+        defaultZones: [CustomZone],
+        presets: [ZoneSet],
+        choices: [String: PresetSelection]
     ) -> Outcome {
         guard !setup.items.isEmpty else {
             return Outcome(text: "Setup \(setup.displayName) has no windows yet.", kind: .info)
@@ -435,7 +499,13 @@ final class LayoutController: ObservableObject {
         let usable = ScreenCoordinates.usableAreaAX(of: screen, primaryHeight: primaryHeight, fullHeight: fullHeight)
         let layout = LayoutCalculator.layout(forUsableArea: usable)
         let displayFrame = ScreenCoordinates.screenAXFrame(screen, primaryHeight: primaryHeight)
-        let zones = DisplayZones.zones(forDisplayNamed: screen.name, profiles: profiles, defaultZones: defaultZones)
+        let zones = PresetZones.zones(
+            forDisplayNamed: screen.name,
+            presets: presets,
+            choices: choices,
+            profiles: profiles,
+            defaultZones: defaultZones
+        )
 
         var pairs: [(AXUIElement, CGRect)] = []
         var missingApps: [String] = []

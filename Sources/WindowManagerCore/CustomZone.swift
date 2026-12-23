@@ -12,6 +12,8 @@ public struct CustomZone: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var width: Double
     public var height: Double
     public var shortcut: Shortcut
+    /// True when the zone's button is shown in the menu bar panel. The shortcut still works when hidden.
+    public var showInMenu: Bool
 
     public init(
         id: UUID = UUID(),
@@ -20,7 +22,8 @@ public struct CustomZone: Codable, Equatable, Hashable, Identifiable, Sendable {
         y: Double,
         width: Double,
         height: Double,
-        shortcut: Shortcut
+        shortcut: Shortcut,
+        showInMenu: Bool = true
     ) {
         self.id = id
         self.name = name
@@ -29,6 +32,35 @@ public struct CustomZone: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.width = width
         self.height = height
         self.shortcut = shortcut
+        self.showInMenu = showInMenu
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, x, y, width, height, shortcut, showInMenu
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(UUID.self, forKey: .id)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.x = try container.decode(Double.self, forKey: .x)
+        self.y = try container.decode(Double.self, forKey: .y)
+        self.width = try container.decode(Double.self, forKey: .width)
+        self.height = try container.decode(Double.self, forKey: .height)
+        self.shortcut = try container.decode(Shortcut.self, forKey: .shortcut)
+        self.showInMenu = try container.decodeIfPresent(Bool.self, forKey: .showInMenu) ?? true
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(x, forKey: .x)
+        try container.encode(y, forKey: .y)
+        try container.encode(width, forKey: .width)
+        try container.encode(height, forKey: .height)
+        try container.encode(shortcut, forKey: .shortcut)
+        try container.encode(showInMenu, forKey: .showInMenu)
     }
 
     /// Name for menus and lists. Falls back when the name is empty.

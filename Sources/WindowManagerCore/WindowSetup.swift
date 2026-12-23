@@ -33,17 +33,43 @@ public struct WindowSetup: Codable, Equatable, Hashable, Identifiable, Sendable 
     public var name: String
     public var shortcut: Shortcut
     public var items: [WindowSetupItem]
+    /// True when the setup's button is shown in the menu bar panel. The shortcut still works when hidden.
+    public var showInMenu: Bool
 
     public init(
         id: UUID = UUID(),
         name: String,
         shortcut: Shortcut,
-        items: [WindowSetupItem] = []
+        items: [WindowSetupItem] = [],
+        showInMenu: Bool = true
     ) {
         self.id = id
         self.name = name
         self.shortcut = shortcut
         self.items = items
+        self.showInMenu = showInMenu
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, shortcut, items, showInMenu
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(UUID.self, forKey: .id)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.shortcut = try container.decode(Shortcut.self, forKey: .shortcut)
+        self.items = try container.decode([WindowSetupItem].self, forKey: .items)
+        self.showInMenu = try container.decodeIfPresent(Bool.self, forKey: .showInMenu) ?? true
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(shortcut, forKey: .shortcut)
+        try container.encode(items, forKey: .items)
+        try container.encode(showInMenu, forKey: .showInMenu)
     }
 
     /// Name for menus and lists. Falls back when the name is empty.
