@@ -66,6 +66,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 guard let self else { return }
                 self.controller.performCustomZone(zone, targetApp: self.focusTracker.lastOtherApp)
             },
+            onWindowSetup: { [weak self] setup in
+                guard let self else { return }
+                self.controller.performWindowSetup(setup, targetApp: self.focusTracker.lastOtherApp)
+            },
             openSettings: { [weak self] in
                 self?.showSettings()
             },
@@ -132,36 +136,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             case .action(let action):
                 self.controller.perform(action, targetApp: targetApp)
             case .customZone(let id):
-                guard let zone = self.settings.customZones.first(where: { $0.id == id }) else { return }
+                guard let zone = self.settings.zone(withID: id) else { return }
                 self.controller.performCustomZone(zone, targetApp: targetApp)
+            case .windowSetup(let id):
+                guard let setup = self.settings.windowSetups.first(where: { $0.id == id }) else { return }
+                self.controller.performWindowSetup(setup, targetApp: targetApp)
             }
         }
-        registerHotkeys(shortcuts: settings.shortcuts, customZones: settings.customZones)
+        registerHotkeys()
         settings.$shortcuts
             .dropFirst()
-            .sink { [weak self] newShortcuts in
-                guard let self else { return }
-                self.registerHotkeys(shortcuts: newShortcuts, customZones: self.settings.customZones)
-            }
+            .sink { [weak self] _ in self?.registerHotkeys() }
             .store(in: &cancellables)
         settings.$customZones
             .dropFirst()
-            .sink { [weak self] newZones in
-                guard let self else { return }
-                self.registerHotkeys(shortcuts: self.settings.shortcuts, customZones: newZones)
-            }
+            .sink { [weak self] _ in self?.registerHotkeys() }
+            .store(in: &cancellables)
+        settings.$displayProfiles
+            .dropFirst()
+            .sink { [weak self] _ in self?.registerHotkeys() }
+            .store(in: &cancellables)
+        settings.$windowSetups
+            .dropFirst()
+            .sink { [weak self] _ in self?.registerHotkeys() }
             .store(in: &cancellables)
     }
 
-    private func registerHotkeys(shortcuts: [WindowAction: Shortcut], customZones: [CustomZone]) {
+    private func registerHotkeys() {
         var map: [HotkeyTarget: Shortcut] = [:]
         for action in WindowAction.allCases {
-            if let shortcut = shortcuts[action] {
+            if let shortcut = settings.shortcuts[action] {
                 map[.action(action)] = shortcut
             }
         }
-        for zone in customZones {
+        for zone in settings.allZones {
             map[.customZone(zone.id)] = zone.shortcut
+        }
+        for setup in settings.windowSetups {
+            map[.windowSetup(setup.id)] = setup.shortcut
         }
         // Zone position changes do not change the shortcut map. Do not re-register for them.
         guard map != lastHotkeyMap else { return }
@@ -173,7 +185,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             case .action(let action):
                 name = action.title
             case .customZone(let id):
-                name = customZones.first(where: { $0.id == id })?.displayName ?? "Custom zone"
+                name = settings.zone(withID: id)?.displayName ?? "Custom zone"
+            case .windowSetup(let id):
+                name = settings.windowSetups.first(where: { $0.id == id })?.displayName ?? "Window setup"
             }
             controller.setExternalMessage("\(name): \(text)", kind: .failure)
         }

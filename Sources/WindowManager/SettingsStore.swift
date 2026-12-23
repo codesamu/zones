@@ -2,7 +2,8 @@ import Foundation
 import Combine
 import WindowManagerCore
 
-/// Saves shortcuts, custom zones, and the layout option in UserDefaults.
+/// Saves shortcuts, custom zones (default and per display), window setups, and the layout
+/// option in UserDefaults.
 final class SettingsStore: ObservableObject {
     static let shared = SettingsStore()
 
@@ -10,6 +11,8 @@ final class SettingsStore: ObservableObject {
         static let shortcuts = "shortcuts.v1"
         static let customZones = "customZones.v1"
         static let zoneSets = "zoneSets.v1"
+        static let displayProfiles = "displayProfiles.v1"
+        static let windowSetups = "windowSetups.v1"
         static let useFullHeight = "useFullHeight"
         static let snapToEdges = "snapToEdges"
         static let didShowPermissionExplanation = "didShowPermissionExplanation"
@@ -21,7 +24,8 @@ final class SettingsStore: ObservableObject {
         didSet { saveShortcuts() }
     }
 
-    /// User-defined zones. Each zone is stored as fractions of the usable area.
+    /// The default custom zones. Each zone is stored as fractions of the usable area.
+    /// Displays with their own profile use that profile's zones instead.
     @Published var customZones: [CustomZone] {
         didSet { saveCustomZones() }
     }
@@ -31,14 +35,23 @@ final class SettingsStore: ObservableObject {
         didSet { saveZoneSets() }
     }
 
+    /// Zone sets for specific displays, matched by display name.
+    @Published var displayProfiles: [DisplayZoneProfile] {
+        didSet { saveDisplayProfiles() }
+    }
+
+    /// Named window setups. Each setup moves matching app windows into zones.
+    @Published var windowSetups: [WindowSetup] {
+        didSet { saveWindowSetups() }
+    }
+
     /// false: respect the menu bar and Dock (usable area).
     /// true: use the full display frame.
     @Published var useFullHeight: Bool {
         didSet { defaults.set(useFullHeight, forKey: Keys.useFullHeight) }
     }
 
-    /// true: dragging a window to an edge of the monitor snaps it to a half, a quarter,
-    /// or the full usable area. Off by default only when the user turns it off.
+    /// true: dragging a window over a custom zone snaps it to that zone.
     @Published var snapToEdges: Bool {
         didSet { defaults.set(snapToEdges, forKey: Keys.snapToEdges) }
     }
@@ -75,6 +88,18 @@ final class SettingsStore: ObservableObject {
         } else {
             self.zoneSets = []
         }
+        if let data = defaults.data(forKey: Keys.displayProfiles),
+           let decoded = try? JSONDecoder().decode([DisplayZoneProfile].self, from: data) {
+            self.displayProfiles = decoded
+        } else {
+            self.displayProfiles = []
+        }
+        if let data = defaults.data(forKey: Keys.windowSetups),
+           let decoded = try? JSONDecoder().decode([WindowSetup].self, from: data) {
+            self.windowSetups = decoded
+        } else {
+            self.windowSetups = []
+        }
         self.useFullHeight = defaults.bool(forKey: Keys.useFullHeight)
         if defaults.object(forKey: Keys.snapToEdges) == nil {
             self.snapToEdges = true
@@ -109,44 +134,92 @@ final class SettingsStore: ObservableObject {
 
     // MARK: Custom zones
 
+    /// Zones for a display: its own set when one exists, otherwise the default zones.
+    func zones(forDisplay name: String?) -> [CustomZone] {
+        DisplayZones.zones(forDisplayNamed: name, profiles: displayProfiles, defaultZones: customZones)
+    }
+
+    /// All custom zones: the default set plus every display profile.
+    var allZones: [CustomZone] {
+        customZones + displayProfiles.flatMap(\.zones)
+    }
+
+    /// A zone by id from the default set or any display profile.
+    func zone(withID id: UUID) -> CustomZone? {
+        allZones.first { $0.id == id }
+    }
+
+    private func normalizedDisplayName(_ name: String?) -> String? {
+        guard let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        return trimmed
+    }
+
+    /// Edits the default zone list (display == nil) or the profile for a display.
+    private func mutateZones(display: String?, _ body: (inout [CustomZone]) -> Void) {
+        guard let name = normalizedDisplayName(display) else {
+            var zones = customZones
+            body(&zones)
+            customZones = zones
+            return
+        }
+        if let index = displayProfiles.firstIndex(where: {
+            $0.displayName.caseInsensitiveCompare(name) == .orderedSame
+        }) {
+            var profile = displayProfiles[index]
+            body(&profile.zones)
+            displayProfiles[index] = profile
+        } else {
+            var profile = DisplayZoneProfile(displayName: name, zones: [])
+            body(&profile.zones)
+            displayProfiles.append(profile)
+        }
+    }
+
     /// Adds a zone from a preset spec, with a unique name and the first free shortcut.
     @discardableResult
-    func addCustomZone(_ spec: ZoneSpec) -> UUID {
+    func addCustomZone(_ spec: ZoneSpec, display: String? = nil) -> UUID {
         let zone = CustomZone(
-            name: uniqueZoneName(spec.name),
+            name: uniqueZoneName(spec.name, display: display),
             x: spec.x,
             y: spec.y,
             width: spec.width,
             height: spec.height,
             shortcut: nextFreeShortcut()
         ).validated()
-        customZones.append(zone)
+        mutateZones(display: display) { $0.append(zone) }
         return zone.id
     }
 
     /// Adds a zone with a generated "Zone N" name, for example from a drag on the canvas.
     @discardableResult
-    func addCustomZone(x: Double, y: Double, width: Double, height: Double) -> UUID {
-        addCustomZone(
-            ZoneSpec(name: "Zone \(customZones.count + 1)", x: x, y: y, width: width, height: height)
+    func addCustomZone(x: Double, y: Double, width: Double, height: Double, display: String? = nil) -> UUID {
+        let existing = normalizedDisplayName(display).flatMap { name in
+            displayProfiles.first(where: { $0.displayName.caseInsensitiveCompare(name) == .orderedSame })?.zones
+        } ?? (normalizedDisplayName(display) == nil ? customZones : [])
+        return addCustomZone(
+            ZoneSpec(name: "Zone \(existing.count + 1)", x: x, y: y, width: width, height: height),
+            display: display
         )
     }
 
     /// Adds every zone of a preset, computed for the given usable size.
     @discardableResult
-    func applyPreset(_ preset: ZonePreset, in usableSize: CGSize) -> [UUID] {
-        ZonePresets.specs(for: preset, in: usableSize).map { addCustomZone($0) }
+    func applyPreset(_ preset: ZonePreset, in usableSize: CGSize, display: String? = nil) -> [UUID] {
+        ZonePresets.specs(for: preset, in: usableSize).map { addCustomZone($0, display: display) }
     }
 
     /// Adds zones for the empty space around one zone (left, right, top, bottom).
     @discardableResult
-    func fillRemainders(around id: UUID) -> [UUID] {
-        guard let zone = customZones.first(where: { $0.id == id }) else { return [] }
-        return ZonePresets.fillRemainders(around: zone).map { addCustomZone($0) }
+    func fillRemainders(around id: UUID, display: String? = nil) -> [UUID] {
+        guard let zone = zone(withID: id) else { return [] }
+        return ZonePresets.fillRemainders(around: zone).map { addCustomZone($0, display: display) }
     }
 
-    private func uniqueZoneName(_ base: String) -> String {
-        let existing = Set(customZones.map(\.displayName))
+    private func uniqueZoneName(_ base: String, display: String?) -> String {
+        let zones = normalizedDisplayName(display).flatMap { name in
+            displayProfiles.first(where: { $0.displayName.caseInsensitiveCompare(name) == .orderedSame })?.zones
+        } ?? (normalizedDisplayName(display) == nil ? customZones : [])
+        let existing = Set(zones.map(\.displayName))
         if !existing.contains(base) { return base }
         var number = 2
         while existing.contains("\(base) \(number)") {
@@ -155,23 +228,78 @@ final class SettingsStore: ObservableObject {
         return "\(base) \(number)"
     }
 
+    /// Changes one zone by id, in the default set or in any display profile.
     func updateCustomZone(_ id: UUID, _ change: (inout CustomZone) -> Void) {
-        guard let index = customZones.firstIndex(where: { $0.id == id }) else { return }
-        var zone = customZones[index]
-        change(&zone)
-        customZones[index] = zone.validated()
+        if let index = customZones.firstIndex(where: { $0.id == id }) {
+            var zone = customZones[index]
+            change(&zone)
+            customZones[index] = zone.validated()
+            return
+        }
+        for profileIndex in displayProfiles.indices {
+            if let zoneIndex = displayProfiles[profileIndex].zones.firstIndex(where: { $0.id == id }) {
+                var zone = displayProfiles[profileIndex].zones[zoneIndex]
+                change(&zone)
+                displayProfiles[profileIndex].zones[zoneIndex] = zone.validated()
+                return
+            }
+        }
     }
 
     func setCustomZoneShortcut(_ shortcut: Shortcut, for id: UUID) {
         updateCustomZone(id) { $0.shortcut = shortcut }
     }
 
+    /// Removes a zone by id from the default set and from every display profile.
     func removeCustomZone(_ id: UUID) {
         customZones.removeAll { $0.id == id }
+        for index in displayProfiles.indices {
+            displayProfiles[index].zones.removeAll { $0.id == id }
+        }
     }
 
-    func removeAllCustomZones() {
-        customZones = []
+    /// Removes every zone from the default set, or from one display profile.
+    func removeAllCustomZones(display: String? = nil) {
+        if let name = normalizedDisplayName(display) {
+            displayProfiles.removeAll { $0.displayName.caseInsensitiveCompare(name) == .orderedSame }
+        } else {
+            customZones = []
+        }
+    }
+
+    /// Removes the profile for a display, so it uses the default zones again.
+    func removeDisplayProfile(named name: String) {
+        displayProfiles.removeAll { $0.displayName.caseInsensitiveCompare(name) == .orderedSame }
+    }
+
+    // MARK: Window setups
+
+    /// Adds an empty window setup with the first free shortcut.
+    @discardableResult
+    func addWindowSetup() -> UUID {
+        let existing = Set(windowSetups.map(\.displayName))
+        var name = "Setup"
+        var number = 1
+        while existing.contains(name) {
+            number += 1
+            name = "Setup \(number)"
+        }
+        let setup = WindowSetup(name: name, shortcut: nextFreeShortcut(), items: [])
+        windowSetups.append(setup)
+        return setup.id
+    }
+
+    func updateWindowSetup(_ id: UUID, _ change: (inout WindowSetup) -> Void) {
+        guard let index = windowSetups.firstIndex(where: { $0.id == id }) else { return }
+        change(&windowSetups[index])
+    }
+
+    func setWindowSetupShortcut(_ shortcut: Shortcut, for id: UUID) {
+        updateWindowSetup(id) { $0.shortcut = shortcut }
+    }
+
+    func removeWindowSetup(_ id: UUID) {
+        windowSetups.removeAll { $0.id == id }
     }
 
     // MARK: Zone sets
@@ -223,7 +351,9 @@ final class SettingsStore: ObservableObject {
     }
 
     private var usedShortcuts: Set<Shortcut> {
-        Set(shortcuts.values).union(customZones.map(\.shortcut))
+        Set(shortcuts.values)
+            .union(allZones.map(\.shortcut))
+            .union(windowSetups.map(\.shortcut))
     }
 
     private func nextFreeShortcut() -> Shortcut {
@@ -244,6 +374,18 @@ final class SettingsStore: ObservableObject {
     private func saveCustomZones() {
         if let data = try? JSONEncoder().encode(customZones) {
             defaults.set(data, forKey: Keys.customZones)
+        }
+    }
+
+    private func saveDisplayProfiles() {
+        if let data = try? JSONEncoder().encode(displayProfiles) {
+            defaults.set(data, forKey: Keys.displayProfiles)
+        }
+    }
+
+    private func saveWindowSetups() {
+        if let data = try? JSONEncoder().encode(windowSetups) {
+            defaults.set(data, forKey: Keys.windowSetups)
         }
     }
 

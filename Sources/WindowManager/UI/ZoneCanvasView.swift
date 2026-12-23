@@ -10,6 +10,8 @@ struct ZoneCanvasView: View {
     @ObservedObject var settings: SettingsStore
     @Binding var selectedID: UUID?
     let usableSize: CGSize
+    /// Display profile to edit. Nil edits the default zone set.
+    let displayName: String?
 
     @State private var drag: DragState?
     @State private var snapGuides = SnapGuides()
@@ -34,11 +36,16 @@ struct ZoneCanvasView: View {
         }
     }
 
+    /// Zones for the display profile being edited.
+    private var zones: [CustomZone] {
+        settings.zones(forDisplay: displayName)
+    }
+
     /// The selected zone is drawn last, so its handles stay on top of other zones.
     private var orderedZones: [CustomZone] {
-        guard let selectedID else { return settings.customZones }
-        return settings.customZones.filter { $0.id != selectedID }
-            + settings.customZones.filter { $0.id == selectedID }
+        guard let selectedID else { return zones }
+        return zones.filter { $0.id != selectedID }
+            + zones.filter { $0.id == selectedID }
     }
 
     // MARK: Background
@@ -315,7 +322,8 @@ struct ZoneCanvasView: View {
                         x: rect.x,
                         y: rect.y,
                         width: rect.width,
-                        height: rect.height
+                        height: rect.height,
+                        display: displayName
                     )
                     selectedID = id
                 }
@@ -345,7 +353,7 @@ struct ZoneCanvasView: View {
     /// Snap targets are only the left/right edges of the other zones.
     private func xTargets(excluding id: UUID?) -> [Double] {
         var targets: [Double] = []
-        for other in settings.customZones where other.id != id {
+        for other in zones where other.id != id {
             let v = other.validated()
             targets.append(v.x)
             targets.append(v.x + v.width)
@@ -356,7 +364,7 @@ struct ZoneCanvasView: View {
     /// Snap targets are only the top/bottom edges of the other zones.
     private func yTargets(excluding id: UUID?) -> [Double] {
         var targets: [Double] = []
-        for other in settings.customZones where other.id != id {
+        for other in zones where other.id != id {
             let v = other.validated()
             targets.append(v.y)
             targets.append(v.y + v.height)

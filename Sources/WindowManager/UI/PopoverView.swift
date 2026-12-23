@@ -7,6 +7,7 @@ struct PopoverView: View {
     @ObservedObject var settings: SettingsStore
     var onAction: (WindowAction) -> Void
     var onCustomZone: (CustomZone) -> Void
+    var onWindowSetup: (WindowSetup) -> Void
     var openSettings: () -> Void
     var openPermissionSettings: () -> Void
     var quit: () -> Void
@@ -19,7 +20,7 @@ struct PopoverView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
-            LayoutDiagramView(display: controller.display, customZones: settings.customZones)
+            LayoutDiagramView(display: controller.display, customZones: displayZones)
             if !controller.permissionGranted {
                 permissionBanner
             }
@@ -28,6 +29,7 @@ struct PopoverView: View {
             }
             actions
             customZonesSection
+            windowSetupsSection
             Toggle("Snap windows to zones", isOn: $settings.snapToEdges)
                 .controlSize(.small)
                 .help("On: drag a window over one of your zones and let go. It snaps to that zone.")
@@ -107,21 +109,48 @@ struct PopoverView: View {
         }
     }
 
+    /// Zones that apply to the display holding the target window.
+    private var displayZones: [CustomZone] {
+        settings.zones(forDisplay: controller.display?.name)
+    }
+
     @ViewBuilder
     private var customZonesSection: some View {
-        if !settings.customZones.isEmpty {
+        if !displayZones.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Custom zones")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 LazyVGrid(columns: columns, spacing: 8) {
-                    ForEach(settings.customZones) { zone in
+                    ForEach(displayZones) { zone in
                         ZoneButton(
                             title: zone.displayName,
                             shortcut: zone.shortcut,
                             enabled: !controller.isBusy && controller.permissionGranted
                         ) {
                             onCustomZone(zone)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var windowSetupsSection: some View {
+        if !settings.windowSetups.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Window setups")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                LazyVGrid(columns: columns, spacing: 8) {
+                    ForEach(settings.windowSetups) { setup in
+                        ZoneButton(
+                            title: setup.displayName,
+                            shortcut: setup.shortcut,
+                            enabled: !controller.isBusy && controller.permissionGranted
+                        ) {
+                            onWindowSetup(setup)
                         }
                     }
                 }

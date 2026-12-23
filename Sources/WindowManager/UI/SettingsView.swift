@@ -1,9 +1,24 @@
+import AppKit
 import SwiftUI
 import WindowManagerCore
 
 private enum ShortcutSlot: Equatable {
     case action(WindowAction)
     case customZone(UUID)
+    case windowSetup(UUID)
+}
+
+private struct SetupTargetChoice: Hashable {
+    let target: SetupTarget
+    let title: String
+
+    static func == (a: SetupTargetChoice, b: SetupTargetChoice) -> Bool { a.target == b.target }
+    func hash(into hasher: inout Hasher) { hasher.combine(target) }
+}
+
+private struct RunningAppChoice: Hashable {
+    let name: String
+    let bundleIdentifier: String
 }
 
 struct SettingsView: View {
@@ -17,6 +32,8 @@ struct SettingsView: View {
     @State private var showSaveSetAlert = false
     @State private var newSetName = ""
     @State private var previewDisplay: ZonePreviewDisplay = .connected
+    /// Empty means the default zone set. Otherwise the name of the display whose set is edited.
+    @State private var editingDisplayName = ""
 
     var body: some View {
         TabView {
@@ -24,6 +41,8 @@ struct SettingsView: View {
                 .tabItem { Text("Shortcuts") }
             zonesTab
                 .tabItem { Text("Zones") }
+            setupsTab
+                .tabItem { Text("Setups") }
             layoutTab
                 .tabItem { Text("Layout") }
             generalTab
@@ -53,10 +72,11 @@ struct SettingsView: View {
         .onChange(of: settings.useFullHeight) { _, _ in
             controller.refreshDisplay(for: nil)
         }
-        .onChange(of: settings.customZones) { _, zones in
-            if let id = selectedZoneID, !zones.contains(where: { $0.id == id }) {
-                selectedZoneID = nil
-            }
+        .onChange(of: settings.customZones) { _, _ in
+            pruneSelection()
+        }
+        .onChange(of: settings.displayProfiles) { _, _ in
+            pruneSelection()
         }
     }
 
@@ -107,8 +127,13 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.red)
                 }
-                if let zone = settings.customZones.first(where: { $0.shortcut == shortcut }) {
+                if let zone = settings.allZones.first(where: { $0.shortcut == shortcut }) {
                     Text("Also used by \(zone.displayName)")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+                if let setup = settings.windowSetups.first(where: { $0.shortcut == shortcut }) {
+                    Text("Also used by setup \(setup.displayName)")
                         .font(.caption)
                         .foregroundStyle(.red)
                 }
@@ -152,14 +177,42 @@ struct SettingsView: View {
         return CGSize(width: 1440, height: 900)
     }
 
-    private var selectedZone: CustomZone? {
+    /// Nil edits the default zone set; a string edits that display's own set.
+    private var editDisplay: String? {
+        editingDisplayName.isEmpty ? nil : editingDisplayName
+    }
+
+    /// Zones currently shown in the editor.
+    private var editedZones: [CustomZone] {
+        settings.zones(forDisplay: editDisplay)
+    }
+
+    private var editedZone: CustomZone? {
         guard let id = selectedZoneID else { return nil }
-        return settings.customZones.first(where: { $0.id == id })
+        return editedZones.first(where: { $0.id == id })
+    }
+
+    /// Connected display names plus names of saved display profiles.
+    private var displayProfileChoices: [String] {
+        var names: [String] = []
+        for name in controller.displayNames + settings.displayProfiles.map(\.displayName) {
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  !names.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) else { continue }
+            names.append(trimmed)
+        }
+        return names
+    }
+
+    private func pruneSelection() {
+        if let id = selectedZoneID, !editedZones.contains(where: { $0.id == id }) {
+            selectedZoneID = nil
+        }
     }
 
     private var zonesTab: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Click a zone to select it. Drag it to move it. Drag an edge or corner to resize it. Drag on empty space to draw a new zone. Edges snap only to the edges of other zones. Use Center H and Center V to center a zone. Use Preview to see the zones on another display shape.")
+            Text("Click a zone to select it. Drag it to move it. Drag an edge or corner to resize it. Drag on empty space to draw a new zone. Edges snap only to the edges of other zones. Use Center H and Center V to center a zone. Type exact percents, fractions or a ratio in the sidebar. Use Preview to see the zones on another display shape.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -172,11 +225,13 @@ struct SettingsView: View {
 
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 8) {
+                    zoneProfileRow
                     previewDisplayRow
                     ZoneCanvasView(
                         settings: settings,
                         selectedID: $selectedZoneID,
-                        usableSize: usableSize
+                        usableSize: usableSize,
+                        displayName: editDisplay
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .frame(minHeight: 240)
@@ -203,9 +258,9 @@ struct SettingsView: View {
                 Button("Remove all") {
                     recordingSlot = nil
                     recorderMessage = nil
-                    settings.removeAllCustomZones()
+                    settings.removeAllCustomZones(display: editDisplay)
                 }
-                .disabled(settings.customZones.isEmpty)
+                .disabled(editedZones.isEmpty)
             }
         }
         .padding(16)
@@ -218,6 +273,41 @@ struct SettingsView: View {
         } message: {
             Text("Saves the current zones and their shortcuts with this name.")
         }
+    }
+
+    private var zoneProfileRow: some View {
+        HStack(spacing: 8) {
+            Text("Zones for:")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Picker("Display", selection: $editingDisplayName) {
+                Text("Default (all displays)").tag("")
+                ForEach(displayProfileChoices, id: \.self) { name in
+                    Text(name).tag(name)
+                }
+            }
+            .labelsHidden()
+            .frame(maxWidth: 260)
+            .onChange(of: editingDisplayName) { _, _ in
+                selectedZoneID = nil
+                recordingSlot = nil
+                recorderMessage = nil
+            }
+            if !editingDisplayName.isEmpty {
+                Button("Remove display zones", role: .destructive) {
+                    settings.removeDisplayProfile(named: editingDisplayName)
+                    editingDisplayName = ""
+                    selectedZoneID = nil
+                }
+                .controlSize(.small)
+                .disabled(settings.displayProfiles.first(where: {
+                    $0.displayName.caseInsensitiveCompare(editingDisplayName) == .orderedSame
+                }) == nil)
+                .help("Delete this display's own zones. The display then uses the default zones again.")
+            }
+            Spacer()
+        }
+        .help("Zones for a display apply only on that display. Default applies on every display that has no set of its own.")
     }
 
     private var previewDisplayRow: some View {
@@ -303,7 +393,7 @@ struct SettingsView: View {
                 Button(preset.title) {
                     recordingSlot = nil
                     recorderMessage = nil
-                    let ids = settings.applyPreset(preset, in: usableSize)
+                    let ids = settings.applyPreset(preset, in: usableSize, display: editDisplay)
                     if let first = ids.first {
                         selectedZoneID = first
                     }
@@ -314,7 +404,7 @@ struct SettingsView: View {
             Button("Add zone") {
                 recordingSlot = nil
                 recorderMessage = nil
-                let id = settings.addCustomZone(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
+                let id = settings.addCustomZone(x: 0.25, y: 0.25, width: 0.5, height: 0.5, display: editDisplay)
                 selectedZoneID = id
             }
             .controlSize(.small)
@@ -325,7 +415,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Zones")
                 .font(.headline)
-            if settings.customZones.isEmpty {
+            if editedZones.isEmpty {
                 Text("No zones yet. Press a preset or drag on the picture to draw a zone.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -333,7 +423,7 @@ struct SettingsView: View {
                 Spacer()
             } else {
                 List(selection: $selectedZoneID) {
-                    ForEach(settings.customZones) { zone in
+                    ForEach(editedZones) { zone in
                         VStack(alignment: .leading, spacing: 1) {
                             Text(zone.displayName)
                                 .lineLimit(1)
@@ -347,7 +437,7 @@ struct SettingsView: View {
                 .listStyle(.bordered)
                 .frame(minHeight: 110, maxHeight: .infinity)
 
-                if let zone = selectedZone {
+                if let zone = editedZone {
                     Divider()
                     zoneEditor(zone)
                 }
@@ -399,7 +489,7 @@ struct SettingsView: View {
             }
 
             Button("Fill rest of screen") {
-                settings.fillRemainders(around: zone.id)
+                settings.fillRemainders(around: zone.id, display: editDisplay)
             }
             .controlSize(.small)
             .disabled(!canFill)
@@ -422,6 +512,11 @@ struct SettingsView: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
 
+            ZoneGeometryEditor(zone: zone, usableSize: usableSize) { updated in
+                settings.updateCustomZone(zone.id) { $0 = updated }
+            }
+            .id(zone.id)
+
             if let warning {
                 Text(warning)
                     .font(.caption)
@@ -439,8 +534,11 @@ struct SettingsView: View {
         if let action = WindowAction.allCases.first(where: { settings.shortcut(for: $0) == zone.shortcut }) {
             return "Also used by \(action.title)"
         }
-        if let other = settings.customZones.first(where: { $0.id != zone.id && $0.shortcut == zone.shortcut }) {
+        if let other = settings.allZones.first(where: { $0.id != zone.id && $0.shortcut == zone.shortcut }) {
             return "Also used by \(other.displayName)"
+        }
+        if let setup = settings.windowSetups.first(where: { $0.shortcut == zone.shortcut }) {
+            return "Also used by setup \(setup.displayName)"
         }
         return ShortcutChecks.systemWarning(for: zone.shortcut)
     }
@@ -461,6 +559,8 @@ struct SettingsView: View {
             settings.setShortcut(newShortcut, for: action)
         case .customZone(let id):
             settings.setCustomZoneShortcut(newShortcut, for: id)
+        case .windowSetup(let id):
+            settings.setWindowSetupShortcut(newShortcut, for: id)
         }
         recorderMessage = nil
         recordingSlot = nil
@@ -474,8 +574,11 @@ struct SettingsView: View {
                     return other.title
                 }
             }
-            if let zone = settings.customZones.first(where: { $0.shortcut == shortcut }) {
+            if let zone = settings.allZones.first(where: { $0.shortcut == shortcut }) {
                 return zone.displayName
+            }
+            if let setup = settings.windowSetups.first(where: { $0.shortcut == shortcut }) {
+                return setup.displayName
             }
         case .customZone(let id):
             for action in WindowAction.allCases {
@@ -483,11 +586,258 @@ struct SettingsView: View {
                     return action.title
                 }
             }
-            if let zone = settings.customZones.first(where: { $0.id != id && $0.shortcut == shortcut }) {
+            if let zone = settings.allZones.first(where: { $0.id != id && $0.shortcut == shortcut }) {
                 return zone.displayName
+            }
+            if let setup = settings.windowSetups.first(where: { $0.shortcut == shortcut }) {
+                return setup.displayName
+            }
+        case .windowSetup(let id):
+            for action in WindowAction.allCases {
+                if settings.shortcut(for: action) == shortcut {
+                    return action.title
+                }
+            }
+            if let zone = settings.allZones.first(where: { $0.shortcut == shortcut }) {
+                return zone.displayName
+            }
+            if let setup = settings.windowSetups.first(where: { $0.id != id && $0.shortcut == shortcut }) {
+                return setup.displayName
             }
         }
         return nil
+    }
+
+    // MARK: Window setups
+
+    private var setupsTab: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("A window setup moves the open windows of the chosen apps into zones with one shortcut, for example a browser on the left and notes on the right. If an app in a setup is not open, Zones opens it first. Give each setup its own shortcut.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let recorderMessage {
+                Text(recorderMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if settings.windowSetups.isEmpty {
+                        Text("No setups yet. Press Add setup to make one.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(settings.windowSetups) { setup in
+                        setupEditor(setup)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            HStack {
+                Spacer()
+                Button("Add setup") {
+                    recordingSlot = nil
+                    recorderMessage = nil
+                    settings.addWindowSetup()
+                }
+            }
+        }
+        .padding(16)
+    }
+
+    private func setupEditor(_ setup: WindowSetup) -> some View {
+        let isRecording = recordingSlot == .windowSetup(setup.id)
+        let warning = setupWarning(setup)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                TextField("Setup name", text: Binding(
+                    get: { setup.name },
+                    set: { newValue in
+                        settings.updateWindowSetup(setup.id) { $0.name = newValue }
+                    }
+                ))
+                .textFieldStyle(.roundedBorder)
+
+                Button {
+                    if isRecording {
+                        recordingSlot = nil
+                        recorderMessage = nil
+                    } else {
+                        recordingSlot = .windowSetup(setup.id)
+                        recorderMessage = nil
+                    }
+                } label: {
+                    Text(isRecording ? "Press keys…" : setup.shortcut.displayString)
+                        .font(.body.monospaced())
+                        .frame(minWidth: 90)
+                }
+                .buttonStyle(.bordered)
+                .tint(isRecording ? .accentColor : nil)
+
+                Button {
+                    if recordingSlot == .windowSetup(setup.id) {
+                        recordingSlot = nil
+                    }
+                    recorderMessage = nil
+                    settings.removeWindowSetup(setup.id)
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(.borderless)
+                .help("Remove this setup")
+            }
+
+            if let warning {
+                Text(warning)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            ForEach(setup.items.indices, id: \.self) { index in
+                setupItemRow(setup, index)
+            }
+
+            HStack(spacing: 8) {
+                Button("Add window") {
+                    settings.updateWindowSetup(setup.id) {
+                        $0.items.append(
+                            WindowSetupItem(appName: "App", bundleIdentifier: "", target: .action(.centerLeft))
+                        )
+                    }
+                }
+                .controlSize(.small)
+
+                Menu {
+                    if runningAppsForPicker.isEmpty {
+                        Text("No running apps")
+                    } else {
+                        ForEach(runningAppsForPicker, id: \.self) { app in
+                            Button("\(app.name) (\(app.bundleIdentifier))") {
+                                settings.updateWindowSetup(setup.id) {
+                                    $0.items.append(
+                                        WindowSetupItem(
+                                            appName: app.name,
+                                            bundleIdentifier: app.bundleIdentifier,
+                                            target: .action(.centerRight)
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Text("Add running app")
+                }
+                .controlSize(.small)
+                Spacer()
+            }
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.06)))
+    }
+
+    private func setupItemRow(_ setup: WindowSetup, _ index: Int) -> some View {
+        let item = setup.items[index]
+        return HStack(spacing: 6) {
+            TextField("App name", text: Binding(
+                get: { item.appName },
+                set: { value in updateSetupItem(setup, index) { $0.appName = value } }
+            ))
+            .textFieldStyle(.roundedBorder)
+            .frame(width: 120)
+
+            TextField("Bundle ID", text: Binding(
+                get: { item.bundleIdentifier },
+                set: { value in updateSetupItem(setup, index) { $0.bundleIdentifier = value } }
+            ))
+            .textFieldStyle(.roundedBorder)
+
+            Picker("Zone", selection: Binding(
+                get: { SetupTargetChoice(target: item.target, title: setupTargetTitle(item.target)) },
+                set: { choice in updateSetupItem(setup, index) { $0.target = choice.target } }
+            )) {
+                ForEach(setupChoices(for: item.target), id: \.self) { choice in
+                    Text(choice.title).tag(choice)
+                }
+            }
+            .labelsHidden()
+            .frame(width: 170)
+
+            Button {
+                settings.updateWindowSetup(setup.id) { $0.items.remove(at: index) }
+            } label: {
+                Image(systemName: "minus.circle")
+            }
+            .buttonStyle(.borderless)
+            .help("Remove this window")
+        }
+    }
+
+    private func updateSetupItem(_ setup: WindowSetup, _ index: Int, _ change: (inout WindowSetupItem) -> Void) {
+        settings.updateWindowSetup(setup.id) { value in
+            guard value.items.indices.contains(index) else { return }
+            change(&value.items[index])
+        }
+    }
+
+    private func setupTargetTitle(_ target: SetupTarget) -> String {
+        switch target {
+        case .action(let action):
+            return "Built-in: \(action.title)"
+        case .customZone(let id):
+            if let zone = settings.zone(withID: id) {
+                return "Zone: \(zone.displayName)"
+            }
+            return "Zone: (removed)"
+        }
+    }
+
+    private func setupChoices(for current: SetupTarget) -> [SetupTargetChoice] {
+        var choices: [SetupTargetChoice] = []
+        for action in WindowAction.allCases where action.zone != nil || action == .fullScreen {
+            choices.append(SetupTargetChoice(target: .action(action), title: "Built-in: \(action.title)"))
+        }
+        for zone in settings.allZones {
+            choices.append(SetupTargetChoice(target: .customZone(zone.id), title: "Zone: \(zone.displayName)"))
+        }
+        let currentChoice = SetupTargetChoice(target: current, title: setupTargetTitle(current))
+        if !choices.contains(where: { $0.target == current }) {
+            choices.append(currentChoice)
+        }
+        return choices
+    }
+
+    private var runningAppsForPicker: [RunningAppChoice] {
+        let own = Bundle.main.bundleIdentifier
+        var seen = Set<String>()
+        var choices: [RunningAppChoice] = []
+        for app in NSWorkspace.shared.runningApplications {
+            guard app.activationPolicy == .regular,
+                  let bundleID = app.bundleIdentifier,
+                  bundleID != own,
+                  !seen.contains(bundleID) else { continue }
+            seen.insert(bundleID)
+            choices.append(RunningAppChoice(name: app.localizedName ?? bundleID, bundleIdentifier: bundleID))
+        }
+        return choices.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    private func setupWarning(_ setup: WindowSetup) -> String? {
+        if let action = WindowAction.allCases.first(where: { settings.shortcut(for: $0) == setup.shortcut }) {
+            return "Also used by \(action.title)"
+        }
+        if let zone = settings.allZones.first(where: { $0.shortcut == setup.shortcut }) {
+            return "Also used by \(zone.displayName)"
+        }
+        if let other = settings.windowSetups.first(where: { $0.id != setup.id && $0.shortcut == setup.shortcut }) {
+            return "Also used by \(other.displayName)"
+        }
+        return ShortcutChecks.systemWarning(for: setup.shortcut)
     }
 
     // MARK: Layout

@@ -32,7 +32,7 @@ iconutil -c icns /tmp/AppIcon.iconset -o Resources/AppIcon.icns
 ## Tests
 
 ```bash
-swift run LayoutTests       # 275 pure layout, custom zone, preset, zone set, shortcut, and snap checks, no XCTest needed
+swift run LayoutTests       # 317 pure layout, custom zone, preset, zone set, shortcut, snap, typed ratio, display set and window setup checks, no XCTest needed
 ```
 
 ## First launch
@@ -110,6 +110,18 @@ Zone sets are stored in UserDefaults and stay across launches. Zones are saved a
 
 Each zone has a name (shown on its button in the menu bar panel), a shortcut (click it, then press the new keys), and its X/Y/Width/Height shown in percent. Zones are stored as percentages, so the same zone works on the MacBook screen and on the G9. Each custom zone appears in the popover under **Custom zones** and gets a global shortcut. Clashes with other shortcuts show a warning. Custom zones are saved across launches.
 
+### Exact percentages and ratios
+
+Select a zone and use the **Exact size** fields in the sidebar. Type X/Y/Width/Height as a percent (`25%`) or a fraction (`1/3`, `0.5`), then press **Apply size**. Type an exact shape ratio (`16:9`, `21:9`, `4:3`, `1/3`) and press **Apply ratio**; the zone keeps its top-left corner and gets that shape on the current preview display.
+
+### Zones for each display
+
+Use **Zones for** above the zone picture to pick **Default (all displays)** or one connected display by name. Zones for a display apply only on that display; displays without their own set use the default zones. **Remove display zones** deletes that display's set so it uses the default again. The menu bar panel shows the zones for the display that holds the target window.
+
+### Window setups (shortcuts for named layouts)
+
+Open **Settings → Setups** and press **Add setup**. Give it a name and a shortcut. Add one row per app window: app name, bundle ID (you can use **Add running app**), and the zone it should fill (any built-in zone or custom zone). When you press the setup shortcut, Zones moves a window of each listed app into its zone on the display that holds the focused window. If the app is not open, Zones opens it first. Each setup appears in the menu bar panel under **Window setups**.
+
 ## MacBook + ultrawide, and closed MacBook
 
 Every zone is stored as a fraction of the usable area. When an action runs, the app finds the screen that holds the target window and computes the zone for that screen's usable area. Nothing is tied to the MacBook screen size.
@@ -121,8 +133,9 @@ Every zone is stored as a fraction of the usable area. When an action runs, the 
 
 ## Settings
 
-- **Shortcuts**: record new shortcuts, warnings for clashes and common macOS shortcuts, reset to defaults.
-- **Zones**: visual zone editor (drag to move, resize, and draw), display preview shapes (Connected, MacBook, 16:9, 21:9, G9 32:9), presets for 16:9 and fill rest, saved zone sets, zone list, shortcut recorder, and clash warnings.
+- **Shortcuts**: record new shortcuts for every built-in action (and see clashes with zones and setups), warnings for clashes and common macOS shortcuts, reset to defaults.
+- **Zones**: visual zone editor (drag to move, resize, and draw), exact percentage/fraction fields and shape ratio field, per-display zone sets (Default plus each display by name), display preview shapes (Connected, MacBook, 16:9, 21:9, G9 32:9), presets for 16:9 and fill rest, saved zone sets, zone list, shortcut recorder, and clash warnings.
+- **Setups**: named window setups with their own shortcut and clash warnings; each row picks an app by name/bundle ID and a built-in or custom zone. Missing apps open first.
 - **Layout**: current display usable size in points and resolution in pixels; respect the menu bar and Dock (default), or use the full display height; toggle for snapping windows to zones (on by default).
 - **General**: launch at login (off by default).
 - **About**: version, permission status, short help.

@@ -32,6 +32,8 @@ final class LayoutController: ObservableObject {
     @Published private(set) var messageKind: MessageKind = .info
     @Published private(set) var undoCount = 0
     @Published private(set) var display: DisplaySummary?
+    /// Names of the connected displays, for the per-display zone picker in Settings.
+    @Published private(set) var displayNames: [String] = []
 
     private let ax = AccessibilityService.shared
     private let settings: SettingsStore
@@ -113,8 +115,10 @@ final class LayoutController: ObservableObject {
                 centerWidth: Int(center.width.rounded()),
                 centerHeight: Int(center.height.rounded())
             )
+            let names = snapshot.screens.map(\.name)
             DispatchQueue.main.async {
                 self.display = summary
+                self.displayNames = names
             }
         }
     }
@@ -132,17 +136,58 @@ final class LayoutController: ObservableObject {
         performTarget(.custom(zone), targetApp: targetApp)
     }
 
+    /// Runs a named window setup: opens missing apps, finds a window for each item on the
+    /// display that holds the focused window, and moves it to the item's zone.
+    func performWindowSetup(_ setup: WindowSetup, targetApp: NSRunningApplication?) {
+        refreshPermission()
+        guard permissionGranted else {
+            message = "Accessibility permission is needed. Open System Settings → Privacy & Security → Accessibility."
+            messageKind = .failure
+            return
+        }
+        let snapshot = screenSnapshots()
+        let fullHeight = settings.useFullHeight
+        let profiles = settings.displayProfiles
+        let defaultZones = settings.customZones
+        let appPid: pid_t = {
+            guard let targetApp, !targetApp.isTerminated else { return 0 }
+            return targetApp.processIdentifier
+        }()
+
+        isBusy = true
+        message = nil
+
+        queue.async { [weak self] in
+            guard let self else { return }
+            let outcome = self.runWindowSetup(
+                setup,
+                appPid: appPid,
+                screens: snapshot.screens,
+                primaryHeight: snapshot.primaryHeight,
+                fullHeight: fullHeight,
+                profiles: profiles,
+                defaultZones: defaultZones
+            )
+            DispatchQueue.main.async {
+                self.isBusy = false
+                self.message = outcome.text
+                self.messageKind = outcome.kind
+                self.undoCount = self.undoStack.count
+            }
+        }
+    }
+
     /// Snaps a window to one of the user's custom zones after a mouse drag ends.
     /// `window` and `beforeFrame` come from the mouse-down that started the drag.
     /// Does nothing when the window was resized, did not move, or is not over a zone.
     func snapAfterDrag(window: AXUIElement, pid: pid_t, pointer: CGPoint, beforeFrame: CGRect) {
         guard settings.snapToEdges else { return }
-        let zones = settings.customZones
-        guard !zones.isEmpty else { return }
         refreshPermission()
         guard permissionGranted else { return }
         let snapshot = screenSnapshots()
         let fullHeight = settings.useFullHeight
+        let profiles = settings.displayProfiles
+        let defaultZones = settings.customZones
 
         queue.async { [weak self] in
             guard let self else { return }
@@ -161,6 +206,8 @@ final class LayoutController: ObservableObject {
                 screens: snapshot.screens,
                 primaryHeight: snapshot.primaryHeight
             ) ?? snapshot.screens.first else { return }
+            let zones = DisplayZones.zones(forDisplayNamed: screen.name, profiles: profiles, defaultZones: defaultZones)
+            guard !zones.isEmpty else { return }
             let usable = ScreenCoordinates.usableAreaAX(
                 of: screen,
                 primaryHeight: snapshot.primaryHeight,
@@ -197,6 +244,8 @@ final class LayoutController: ObservableObject {
 
         let snapshot = screenSnapshots()
         let fullHeight = settings.useFullHeight
+        let profiles = settings.displayProfiles
+        let defaultZones = settings.customZones
         let ownPid = ProcessInfo.processInfo.processIdentifier
         let appPid: pid_t = {
             guard let targetApp, !targetApp.isTerminated else { return 0 }
@@ -214,6 +263,8 @@ final class LayoutController: ObservableObject {
                 screens: snapshot.screens,
                 primaryHeight: snapshot.primaryHeight,
                 fullHeight: fullHeight,
+                profiles: profiles,
+                defaultZones: defaultZones,
                 ownPid: ownPid
             )
             DispatchQueue.main.async {
@@ -256,6 +307,8 @@ final class LayoutController: ObservableObject {
         screens: [ScreenSnapshot],
         primaryHeight: CGFloat,
         fullHeight: Bool,
+        profiles: [DisplayZoneProfile],
+        defaultZones: [CustomZone],
         ownPid: pid_t
     ) -> Outcome {
         if case .action(.undo) = target {
@@ -294,7 +347,14 @@ final class LayoutController: ObservableObject {
 
         switch target {
         case .custom(let zone):
-            return move([(window, zone.frame(in: usable))], appName: appName)
+            // Use the target display's own zone set when it has one.
+            let resolved = DisplayZones.zone(
+                withID: zone.id,
+                forDisplayNamed: screen.name,
+                profiles: profiles,
+                defaultZones: defaultZones
+            ) ?? zone
+            return move([(window, resolved.frame(in: usable))], appName: appName)
 
         case .action(let action):
             switch action {
@@ -334,7 +394,7 @@ final class LayoutController: ObservableObject {
                 // No second window: place only the focused window in the left target zone.
                 let fallback = move([(window, leftTarget)], appName: appName)
                 guard fallback.kind != .failure else { return fallback }
-                let hint = settings.shortcut(for: .centerRight).displayString
+                let hint = shortcutsCenterRightHint()
                 return Outcome(
                     text: "No second window found. Focus another window and use Center right (\(hint)).",
                     kind: .info
@@ -343,6 +403,133 @@ final class LayoutController: ObservableObject {
                 return undo()
             }
         }
+    }
+
+    private func shortcutsCenterRightHint() -> String {
+        DispatchQueue.main.sync {
+            settings.shortcut(for: .centerRight).displayString
+        }
+    }
+
+    // MARK: Window setups
+
+    private func runWindowSetup(
+        _ setup: WindowSetup,
+        appPid: pid_t,
+        screens: [ScreenSnapshot],
+        primaryHeight: CGFloat,
+        fullHeight: Bool,
+        profiles: [DisplayZoneProfile],
+        defaultZones: [CustomZone]
+    ) -> Outcome {
+        guard !setup.items.isEmpty else {
+            return Outcome(text: "Setup \(setup.displayName) has no windows yet.", kind: .info)
+        }
+        let focusedScreen: ScreenSnapshot? = {
+            guard appPid > 0, let window = candidateWindow(pid: appPid), let frame = ax.frame(of: window) else { return nil }
+            return ScreenCoordinates.screenContaining(frame, screens: screens, primaryHeight: primaryHeight)
+        }()
+        guard let screen = focusedScreen ?? screens.first else {
+            return Outcome(text: "No display found.", kind: .failure)
+        }
+        let usable = ScreenCoordinates.usableAreaAX(of: screen, primaryHeight: primaryHeight, fullHeight: fullHeight)
+        let layout = LayoutCalculator.layout(forUsableArea: usable)
+        let displayFrame = ScreenCoordinates.screenAXFrame(screen, primaryHeight: primaryHeight)
+        let zones = DisplayZones.zones(forDisplayNamed: screen.name, profiles: profiles, defaultZones: defaultZones)
+
+        var pairs: [(AXUIElement, CGRect)] = []
+        var missingApps: [String] = []
+        var missingZones: [String] = []
+
+        for item in setup.items {
+            guard let frame = SetupFrames.frame(
+                for: item.target,
+                layout: layout,
+                displayFrame: displayFrame,
+                zones: zones
+            ) else {
+                missingZones.append(item.displayAppName)
+                continue
+            }
+            let bundleID = item.bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bundleID.isEmpty,
+                  let app = Self.ensureRunning(bundleIdentifier: bundleID),
+                  let window = waitForWindow(pid: app.processIdentifier) else {
+                missingApps.append(item.displayAppName)
+                continue
+            }
+            pairs.append((window, frame))
+        }
+
+        guard !pairs.isEmpty else {
+            let names = (missingApps + missingZones).joined(separator: ", ")
+            return Outcome(
+                text: "Could not find a window or zone for: \(names).",
+                kind: .failure
+            )
+        }
+
+        let outcome = move(pairs, appName: setup.displayName)
+        guard outcome.kind != .failure else { return outcome }
+        var text = outcome.kind == .success
+            ? "Moved \(pairs.count == 1 ? "1 window" : "\(pairs.count) windows") for \(setup.displayName)."
+            : (outcome.text ?? "Moved \(pairs.count) windows for \(setup.displayName).")
+        if !missingApps.isEmpty {
+            text += " Skipped: \(missingApps.joined(separator: ", "))."
+        }
+        if !missingZones.isEmpty {
+            text += " Missing zone for: \(missingZones.joined(separator: ", "))."
+        }
+        let kind: MessageKind = (missingApps.isEmpty && missingZones.isEmpty) ? outcome.kind : .info
+        return Outcome(text: text, kind: kind)
+    }
+
+    /// Returns the running app, or opens it by bundle ID and waits for it to start.
+    private static func ensureRunning(bundleIdentifier: String) -> NSRunningApplication? {
+        if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
+            .first(where: { !$0.isTerminated }) {
+            return running
+        }
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) else {
+            return nil
+        }
+        let semaphore = DispatchSemaphore(value: 0)
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false
+        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, _ in
+            semaphore.signal()
+        }
+        _ = semaphore.wait(timeout: .now() + 5)
+        for _ in 0..<30 {
+            if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
+                .first(where: { !$0.isTerminated }) {
+                return running
+            }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        return nil
+    }
+
+    /// Waits for an app to show a normal window that can be moved.
+    private func waitForWindow(pid: pid_t, timeout: TimeInterval = 5) -> AXUIElement? {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if let focused = ax.focusedWindow(pid: pid), isEligible(focused) {
+                return focused
+            }
+            for window in ax.windows(pid: pid) where isEligible(window) {
+                return window
+            }
+            Thread.sleep(forTimeInterval: 0.15)
+        } while Date() < deadline
+        return nil
+    }
+
+    private func isEligible(_ window: AXUIElement) -> Bool {
+        ax.isStandardWindow(window)
+            && !ax.isMinimized(window)
+            && !ax.isFullScreen(window)
+            && ax.frame(of: window) != nil
     }
 
     private func candidateWindow(pid: pid_t) -> AXUIElement? {

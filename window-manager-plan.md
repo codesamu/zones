@@ -458,13 +458,17 @@ Recommended defaults are listed first. These can be changed tomorrow.
    - Working name in this plan: "Window Manager".
    - Pick a final app name and bundle ID before packaging.
 
-## 14. To-do (2026-12-20, notes only)
+## 14. To-do (2026-12-20; items 1, 2, 3 and 10 done 2026-12-23)
 
-Not started. Written down as asked:
+Done (2026-12-23):
 
-1. **Customise hotkeys** — every shortcut easy to edit, with clash checks (editing already exists in Settings → Zones; review and finish).
-2. **Custom ratios in the zone UI config** — type exact ratios or percentages (16:9, 21:9, 1/3) in the zone editor, not only drag and resize.
-3. **Multiple monitors with different zones for each** — a zone set per display (by display name or ID, plus a default), picked from the display that holds the target window or pointer.
+1. **Customise hotkeys** — every shortcut is editable in Settings (actions, custom zones, window setups), with clash checks against all three and common macOS shortcut warnings. **DONE.**
+2. **Custom ratios in the zone UI config** — the zone editor has **Exact size** fields that accept percents (`25%`) or fractions (`1/3`, `0.5`) for X/Y/W/H, and a ratio field (`16:9`, `21:9`, `1/3`) that shapes the zone on the current preview display. Pure parsing and shape math in `WindowManagerCore/ZoneInput.swift`, with tests. **DONE.**
+3. **Multiple monitors with different zones for each** — **Zones for** in Settings → Zones picks Default or a display by name. Each display set is stored in `displayProfiles`; the zone set is chosen from the display that holds the target window (shortcuts, menu, snapping) or the pointer (snapping). Pure lookup in `WindowManagerCore/DisplayZones.swift`, with tests. **DONE.**
+10. **Window config shortcuts** — **Settings → Setups** defines named window setups with their own shortcut: each row is an app (name + bundle ID) and a built-in or custom zone. Pressing the shortcut moves a window of each app into its zone; apps that are not open are opened first. Each setup also gets a button in the menu bar panel. Pure model in `WindowManagerCore/WindowSetup.swift`, with tests. **DONE.**
+
+Not started:
+
 4. **SaaS-style promo video** — short, clean product video with captions.
 5. **Clean GitHub page** — tidy README, screenshots, icon, feature list, install steps.
 6. **Website** — one landing page: what it does, demo video, download, privacy note.

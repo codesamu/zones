@@ -660,6 +660,169 @@ do {
     )
 }
 
+// MARK: Typed zone values and exact ratios
+
+section("Typed zone values and exact ratios")
+do {
+    checkEqual(ZoneValueParser.parseFraction("25%"), 0.25)
+    checkEqual(ZoneValueParser.parseFraction("100%"), 1.0)
+    checkEqual(ZoneValueParser.parseFraction("50 %"), 0.5)
+    checkEqual(ZoneValueParser.parseFraction("0.5"), 0.5)
+    checkEqual(ZoneValueParser.parseFraction("0,5"), 0.5)
+    if let third = ZoneValueParser.parseFraction("1/3") {
+        check(abs(third - 1.0 / 3.0) < 0.0001, "1/3 fraction")
+    } else {
+        check(false, "1/3 should parse")
+    }
+    check(ZoneValueParser.parseFraction("abc") == nil, "bad fraction")
+    check(ZoneValueParser.parseFraction("1/0") == nil, "zero denominator")
+    check(ZoneValueParser.parseFraction("  ") == nil, "empty fraction")
+
+    if let r = ZoneValueParser.parseAspectRatio("16:9") {
+        check(abs(r - 16.0 / 9.0) < 0.0001, "16:9 ratio")
+    } else {
+        check(false, "16:9 should parse")
+    }
+    if let r = ZoneValueParser.parseAspectRatio("21:9") {
+        check(abs(r - 21.0 / 9.0) < 0.0001, "21:9 ratio")
+    } else {
+        check(false, "21:9 should parse")
+    }
+    if let r = ZoneValueParser.parseAspectRatio("1/3") {
+        check(abs(r - 1.0 / 3.0) < 0.0001, "1/3 ratio")
+    } else {
+        check(false, "1/3 ratio should parse")
+    }
+    check(ZoneValueParser.parseAspectRatio("0:9") == nil, "zero ratio side")
+    check(ZoneValueParser.parseAspectRatio("wide") == nil, "bad ratio")
+
+    // Exact 16:9 on a 16:9 screen: a 400 × 225 pt zone keeps its width and gets 225 pt height.
+    let usable = CGSize(width: 1600, height: 900)
+    let shortcut = Shortcut(keyCode: 18, modifiers: [.control, .option])
+    let wideZone = CustomZone(name: "Wide", x: 0.1, y: 0.1, width: 0.25, height: 0.5, shortcut: shortcut)
+    if let shaped = ZoneShape.applying(aspectRatio: 16.0 / 9.0, to: wideZone, in: usable) {
+        check(abs(shaped.width - 0.25) < 0.0001, "keeps width when height fits")
+        check(abs(shaped.height - 0.25) < 0.0001, "height gives 16:9 on 16:9 screen")
+        check(abs(shaped.x - 0.1) < 0.0001, "keeps x")
+        let frame = shaped.frame(in: CGRect(origin: .zero, size: usable))
+        check(abs(frame.width / frame.height - 16.0 / 9.0) < 0.02, "frame is 16:9")
+    } else {
+        check(false, "16:9 shape should apply")
+    }
+
+    // A tall ratio (1/3) on a 16:9 screen shrinks width so the height stays inside.
+    let tallZone = CustomZone(name: "Tall", x: 0, y: 0, width: 0.5, height: 0.5, shortcut: shortcut)
+    if let shaped = ZoneShape.applying(aspectRatio: 1.0 / 3.0, to: tallZone, in: usable) {
+        check(abs(shaped.height - 1.0) < 0.0001, "tall zone fills the height")
+        let frame = shaped.frame(in: CGRect(origin: .zero, size: usable))
+        check(abs(frame.width / frame.height - 1.0 / 3.0) < 0.02, "frame is 1:3")
+        check(frame.minX >= 0 && frame.maxX <= 1600 && frame.maxY <= 900, "stays inside the usable area")
+    } else {
+        check(false, "1:3 shape should apply")
+    }
+    check(ZoneShape.applying(aspectRatio: 0, to: tallZone, in: usable) == nil, "zero ratio refused")
+}
+
+// MARK: Per-display zone sets
+
+section("Per-display zone sets")
+do {
+    let shortcut = Shortcut(keyCode: 18, modifiers: [.control, .option])
+    let defaultZone = CustomZone(name: "Default zone", x: 0, y: 0, width: 0.5, height: 1, shortcut: shortcut)
+    let g9Zone = CustomZone(name: "G9 left", x: 0, y: 0, width: 0.25, height: 1, shortcut: shortcut)
+    let laptopZone = CustomZone(name: "Laptop full", x: 0, y: 0, width: 1, height: 1, shortcut: shortcut)
+    let profiles = [
+        DisplayZoneProfile(displayName: "Odyssey G9", zones: [g9Zone]),
+        DisplayZoneProfile(displayName: "MacBook", zones: [laptopZone]),
+    ]
+    let defaults = [defaultZone]
+
+    checkEqual(DisplayZones.zones(forDisplayNamed: "Odyssey G9", profiles: profiles, defaultZones: defaults), [g9Zone])
+    checkEqual(DisplayZones.zones(forDisplayNamed: "odyssey g9", profiles: profiles, defaultZones: defaults), [g9Zone], "name match ignores case")
+    checkEqual(DisplayZones.zones(forDisplayNamed: "MacBook", profiles: profiles, defaultZones: defaults), [laptopZone])
+    checkEqual(DisplayZones.zones(forDisplayNamed: "Unknown", profiles: profiles, defaultZones: defaults), defaults, "unknown display uses the default")
+    checkEqual(DisplayZones.zones(forDisplayNamed: nil, profiles: profiles, defaultZones: defaults), defaults, "no display uses the default")
+
+    checkEqual(
+        DisplayZones.zone(withID: g9Zone.id, forDisplayNamed: "Odyssey G9", profiles: profiles, defaultZones: defaults)?.id,
+        g9Zone.id
+    )
+    checkEqual(
+        DisplayZones.zone(withID: defaultZone.id, forDisplayNamed: "Odyssey G9", profiles: profiles, defaultZones: defaults)?.id,
+        defaultZone.id,
+        "a default zone is still found on a display with its own set"
+    )
+    checkEqual(
+        DisplayZones.zone(withID: laptopZone.id, forDisplayNamed: "Odyssey G9", profiles: profiles, defaultZones: defaults)?.id,
+        laptopZone.id,
+        "a profile zone is found by id from another display"
+    )
+    check(DisplayZones.zone(withID: UUID(), forDisplayNamed: "Odyssey G9", profiles: profiles, defaultZones: defaults) == nil, "unknown id gives nil")
+
+    if let data = try? JSONEncoder().encode(profiles),
+       let decoded = try? JSONDecoder().decode([DisplayZoneProfile].self, from: data) {
+        checkEqual(decoded, profiles, "display profiles Codable round trip")
+    } else {
+        check(false, "display profiles Codable round trip failed")
+    }
+}
+
+// MARK: Named window setups
+
+section("Named window setups")
+do {
+    let custom = CustomZone(
+        name: "Right side",
+        x: 0.5, y: 0, width: 0.5, height: 1,
+        shortcut: Shortcut(keyCode: 19, modifiers: [.control, .option])
+    )
+    let setup = WindowSetup(
+        name: "Work",
+        shortcut: Shortcut(keyCode: 20, modifiers: [.control, .option]),
+        items: [
+            WindowSetupItem(appName: "Safari", bundleIdentifier: "com.apple.Safari", target: .action(.centerLeft)),
+            WindowSetupItem(appName: "Notes", bundleIdentifier: "com.apple.Notes", target: .customZone(custom.id)),
+        ]
+    )
+    checkEqual(setup.displayName, "Work")
+    checkEqual(WindowSetup(name: "  ", shortcut: setup.shortcut).displayName, "Window setup")
+    if let data = try? JSONEncoder().encode(setup),
+       let decoded = try? JSONDecoder().decode(WindowSetup.self, from: data) {
+        checkEqual(decoded, setup, "window setup Codable round trip")
+    } else {
+        check(false, "window setup Codable round trip failed")
+    }
+
+    let g9 = CGRect(x: 0, y: 0, width: 5120, height: 1440)
+    let layout = LayoutCalculator.layout(forUsableArea: g9)
+    let displayFrame = CGRect(x: 0, y: 0, width: 5120, height: 1440)
+    checkEqual(
+        SetupFrames.frame(for: .action(.centerLeft), layout: layout, displayFrame: displayFrame, zones: [custom]),
+        CGRect(x: 1280, y: 0, width: 1280, height: 1440)
+    )
+    checkEqual(
+        SetupFrames.frame(for: .customZone(custom.id), layout: layout, displayFrame: displayFrame, zones: [custom]),
+        CGRect(x: 2560, y: 0, width: 2560, height: 1440)
+    )
+    checkEqual(
+        SetupFrames.frame(for: .action(.fullScreen), layout: layout, displayFrame: displayFrame, zones: [custom]),
+        displayFrame
+    )
+    check(SetupFrames.frame(for: .action(.undo), layout: layout, displayFrame: displayFrame, zones: [custom]) == nil, "undo has no frame")
+    check(SetupFrames.frame(for: .customZone(UUID()), layout: layout, displayFrame: displayFrame, zones: [custom]) == nil, "missing zone has no frame")
+
+    let narrow = CGRect(x: 0, y: 0, width: 1440, height: 932)
+    let narrowLayout = LayoutCalculator.layout(forUsableArea: narrow)
+    check(
+        SetupFrames.frame(for: .action(.leftRemainder), layout: narrowLayout, displayFrame: narrow, zones: []) == nil,
+        "remainder does not exist on a narrow display"
+    )
+
+    let targetA = HotkeyTarget.windowSetup(setup.id)
+    let targetB = HotkeyTarget.action(.center169)
+    check(targetA != targetB, "setup hotkey target differs")
+}
+
 print("")
 print("\(checkCount) checks, \(failureCount) failed")
 exit(failureCount == 0 ? 0 : 1)
